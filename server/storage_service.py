@@ -4193,11 +4193,34 @@ def api_watchlist_intel(
     selected = parse_symbol_list(symbols) if symbols else [item["symbol"] for item in list_watchlist()]
     items = list_intel_items(selected, credibility, limit)
     grouped = {key: [] for key in INTEL_CREDIBILITY}
+    by_symbol = {
+        symbol: {
+            "symbol": symbol,
+            "name": stock_name(symbol),
+            "items": [],
+            "groups": {key: [] for key in INTEL_CREDIBILITY},
+        }
+        for symbol in selected
+    }
     for item in items:
         grouped.setdefault(item["credibility"], []).append(item)
+        symbol_bucket = by_symbol.setdefault(
+            item["symbol"],
+            {
+                "symbol": item["symbol"],
+                "name": item.get("name") or stock_name(item["symbol"]),
+                "items": [],
+                "groups": {key: [] for key in INTEL_CREDIBILITY},
+            },
+        )
+        if item.get("name"):
+            symbol_bucket["name"] = item["name"]
+        symbol_bucket["items"].append(item)
+        symbol_bucket["groups"].setdefault(item["credibility"], []).append(item)
     return {
         "items": items,
         "groups": grouped,
+        "by_symbol": by_symbol,
         "credibility": INTEL_CREDIBILITY,
         "symbols": selected,
         "runs": list_intel_runs(6),

@@ -1491,6 +1491,51 @@ body::-webkit-scrollbar-thumb:hover,
   flex-direction: column;
 }
 
+.intel-symbol-list {
+  display: grid;
+  gap: 18px;
+  padding-top: 14px;
+}
+
+.intel-symbol-group {
+  display: grid;
+  gap: 4px;
+  border-top: 1px solid rgba(148, 163, 184, 0.12);
+  padding-top: 14px;
+}
+
+.intel-symbol-group:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.intel-symbol-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  padding-bottom: 2px;
+}
+
+.intel-symbol-head strong {
+  color: #f8fafc;
+  font-size: 17px;
+  line-height: 1.45;
+}
+
+.intel-symbol-head span {
+  color: #93c5fd;
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.intel-symbol-head em {
+  color: #94a3b8;
+  font-size: 12px;
+  font-style: normal;
+  font-weight: 800;
+}
+
 .intel-item {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(180px, 240px);

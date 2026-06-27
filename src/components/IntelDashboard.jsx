@@ -79,7 +79,45 @@ function IntelItem({ item }) {
   )
 }
 
-function IntelGroup({ items, latestRun, level }) {
+function buildSymbolGroups(items, data) {
+  const names = new Map()
+  Object.values(data?.by_symbol || {}).forEach((entry) => {
+    if (entry?.symbol) names.set(entry.symbol, entry.name || entry.symbol)
+  })
+  const grouped = new Map()
+  items.forEach((item) => {
+    if (!grouped.has(item.symbol)) {
+      grouped.set(item.symbol, {
+        symbol: item.symbol,
+        name: item.name || names.get(item.symbol) || item.symbol,
+        items: [],
+      })
+    }
+    grouped.get(item.symbol).items.push(item)
+  })
+  return Array.from(grouped.values())
+}
+
+function SymbolIntelGroup({ group }) {
+  return (
+    <section className="intel-symbol-group">
+      <div className="intel-symbol-head">
+        <strong>{group.name}</strong>
+        <span>{group.symbol}</span>
+        <em>{group.items.length} 条</em>
+      </div>
+      <div className="intel-list">
+        {group.items.map((item) => (
+          <IntelItem item={item} key={item.id} />
+        ))}
+      </div>
+    </section>
+  )
+}
+
+function IntelGroup({ data, items, latestRun, level }) {
+  const symbolGroups = buildSymbolGroups(items, data)
+
   return (
     <section className="intel-group">
       <div className="intel-group-head">
@@ -92,10 +130,10 @@ function IntelGroup({ items, latestRun, level }) {
         </div>
         <small>{LEVEL_HINT[level]}</small>
       </div>
-      <div className="intel-list">
+      <div className="intel-symbol-list">
         {items.length === 0 && <p className="empty-copy">{levelEmptyCopy(level, latestRun)}</p>}
-        {items.map((item) => (
-          <IntelItem item={item} key={item.id} />
+        {symbolGroups.map((group) => (
+          <SymbolIntelGroup group={group} key={group.symbol} />
         ))}
       </div>
     </section>
@@ -106,7 +144,7 @@ export default function IntelDashboard() {
   const [activeLevel, setActiveLevel] = useState('A')
   const intelQuery = useQuery({
     queryKey: ['watchlist-intel'],
-    queryFn: () => getWatchlistIntel({ limit: 160 }),
+    queryFn: () => getWatchlistIntel({ limit: 300 }),
     refetchInterval: 180000,
   })
   const collectMutation = useMutation({
@@ -204,7 +242,7 @@ export default function IntelDashboard() {
         })}
       </nav>
 
-      <IntelGroup items={activeItems} latestRun={latestRun} level={activeLevel} />
+      <IntelGroup data={data} items={activeItems} latestRun={latestRun} level={activeLevel} />
     </div>
   )
 }
