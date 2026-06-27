@@ -20,7 +20,6 @@ import {
 } from 'lucide-react'
 import { useRef, useState } from 'react'
 import {
-  createResearchBrief,
   createResearchIntent,
   getResearchDowTrend,
   getResearchOverview,
@@ -516,7 +515,6 @@ function BacktestPanel({ currentSymbol, userId }) {
 }
 
 export default function ResearchDashboard({ currentSymbol, onPickStock, userId }) {
-  const [briefOverride, setBriefOverride] = useState(null)
   const [intentOverride, setIntentOverride] = useState(null)
   const currentSymbols = currentSymbol ? [currentSymbol] : []
   const overviewQuery = useQuery({
@@ -529,15 +527,8 @@ export default function ResearchDashboard({ currentSymbol, onPickStock, userId }
     queryFn: () => getResearchToolSnapshot({ userId, symbol: currentSymbol }),
     refetchInterval: 180000,
   })
-  const briefMutation = useMutation({
-    mutationFn: createResearchBrief,
-    onSuccess: (data) => setBriefOverride({ symbol: currentSymbol, brief: data.brief }),
-  })
-
   const overview = overviewQuery.data
   const signals = overview?.signals || []
-  const activeBriefOverride = briefOverride?.symbol === currentSymbol ? briefOverride.brief : null
-  const brief = activeBriefOverride || overview?.brief
   const agentTaskCount = overview?.hermes_tasks?.length || 0
   const intentMutation = useMutation({
     mutationFn: createResearchIntent,
@@ -594,35 +585,6 @@ export default function ResearchDashboard({ currentSymbol, onPickStock, userId }
         signals={signals}
         snapshot={toolSnapshotQuery.data}
       />
-
-      <section className="rounded-lg border border-slate-600/20 bg-slate-900/40 p-5">
-        <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <p className="section-kicker">AI Brief</p>
-            <h2 className="m-0 text-xl font-bold leading-normal text-slate-50">{brief?.title || '技术研究简报'}</h2>
-          </div>
-            <button
-              className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-amber-300/40 bg-amber-400/15 px-3 text-sm font-bold text-slate-50 disabled:opacity-50"
-              disabled={briefMutation.isPending}
-            onClick={() => briefMutation.mutate({ user_id: userId, symbols: currentSymbols, mode: 'daily' })}
-            type="button"
-          >
-            {briefMutation.isPending ? <Loader2 className="spin" size={16} /> : <RefreshCw size={16} />}
-            生成简报
-          </button>
-        </div>
-        <p className="m-0 text-sm leading-normal text-slate-300">{brief?.summary}</p>
-        <div className="mt-4 grid gap-3 lg:grid-cols-2">
-          {(brief?.highlights || []).slice(0, 4).map((item) => (
-            <div className="border-t border-slate-700/60 pt-3" key={`${item.symbol}-${item.score}`}>
-              <strong className="block text-slate-100">
-                {item.name} <span className="text-slate-400">{item.symbol}</span>
-              </strong>
-              <span className="text-sm leading-normal text-slate-400">{item.reason}</span>
-            </div>
-          ))}
-        </div>
-      </section>
 
       <section className="rounded-lg border border-slate-600/20 bg-slate-900/40 p-5">
         <div className="mb-1 flex flex-wrap items-center justify-between gap-3">
