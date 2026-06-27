@@ -33,6 +33,7 @@ def analyze_symbol(
 ) -> dict[str, Any]:
     indicator_result = compute_indicators(history, config)
     latest = indicator_result["latest"]
+    indicator_engine = indicator_result.get("engine", "pandas")
     price = latest.get("close") or quote.get("price")
     signals: list[dict[str, str]] = []
     watch_conditions: list[dict[str, Any]] = []
@@ -49,6 +50,7 @@ def analyze_symbol(
             "signals": [{"tone": "neutral", "title": "数据不足", "detail": "暂时无法计算技术信号。"}],
             "watch_conditions": [],
             "indicators": latest,
+            "indicator_engine": indicator_engine,
             "levels": {},
             "data_points": indicator_result["data_points"],
             "source": quote.get("source", "unknown"),
@@ -186,6 +188,7 @@ def analyze_symbol(
         "signals": signals[:6],
         "watch_conditions": watch_conditions[:4],
         "indicators": latest,
+        "indicator_engine": indicator_engine,
         "levels": {
             "support_20": support,
             "resistance_20": resistance,
@@ -196,4 +199,3 @@ def analyze_symbol(
         "source": quote.get("source", "unknown"),
         "updated_at": quote.get("updated_at"),
     }
-

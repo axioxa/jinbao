@@ -1,7 +1,29 @@
-import { Clipboard, Loader2, MessageSquarePlus, RotateCcw, SendHorizontal, Sparkles } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import {
+  Bot,
+  CheckCircle2,
+  Clipboard,
+  Clock3,
+  FileText,
+  Loader2,
+  MessageSquarePlus,
+  Play,
+  Radar,
+  RotateCcw,
+  SendHorizontal,
+  Settings2,
+  Sparkles,
+  TerminalSquare,
+} from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+
+const AGENT_MODES = [
+  { value: 'ask', label: 'Ask', icon: Bot, prompt: '' },
+  { value: 'analyze', label: 'Analyze', icon: Radar, prompt: '按 Hermes Agent 研究流分析：' },
+  { value: 'watch', label: 'Watch', icon: Clock3, prompt: '创建盯盘任务：' },
+  { value: 'brief', label: 'Brief', icon: FileText, prompt: '生成结构化简报：' },
+]
 
 function formatMessageTime(value) {
   if (!value) return ''
@@ -39,11 +61,148 @@ function contextText(context) {
   return `${name}${context.symbol}${source}${updatedAt}`
 }
 
+function pairAgentRuns(messages) {
+  const runs = []
+  messages.forEach((message) => {
+    if (message.id === 'welcome') {
+      runs.push({ id: message.id, assistant: message })
+      return
+    }
+
+    if (message.role === 'user') {
+      runs.push({ id: message.id, user: message })
+      return
+    }
+
+    const lastRun = runs.at(-1)
+    if (lastRun && !lastRun.assistant && lastRun.user) {
+      lastRun.assistant = message
+      lastRun.id = `${lastRun.user.id}-${message.id}`
+      return
+    }
+
+    runs.push({ id: message.id, assistant: message })
+  })
+  return runs
+}
+
+function runStatus(run) {
+  if (run.assistant?.status === 'loading') return 'running'
+  if (run.assistant?.status === 'error') return 'error'
+  if (run.assistant) return 'done'
+  return 'queued'
+}
+
+function statusLabel(status) {
+  if (status === 'running') return '运行中'
+  if (status === 'error') return '失败'
+  if (status === 'queued') return '等待中'
+  return '完成'
+}
+
+function statusIcon(status) {
+  if (status === 'running') return <Loader2 className="spin" size={14} />
+  if (status === 'error') return <RotateCcw size={14} />
+  if (status === 'queued') return <Clock3 size={14} />
+  return <CheckCircle2 size={14} />
+}
+
+function HermesRun({
+  actionIcon,
+  actionStatusLabels,
+  copiedId,
+  isSending,
+  onCopy,
+  onRetry,
+  run,
+}) {
+  const status = runStatus(run)
+  const assistant = run.assistant
+  const user = run.user
+  const actions = assistant?.actions || []
+  const context = assistant?.context || user?.context
+
+  return (
+    <article className={`agent-run ${status}`}>
+      <div className="agent-run-head">
+        <span className="agent-run-state">
+          {statusIcon(status)}
+          {statusLabel(status)}
+        </span>
+        <time>{formatMessageTime(assistant?.created_at || user?.created_at)}</time>
+      </div>
+
+      {user?.content && (
+        <section className="agent-goal">
+          <span>目标</span>
+          <p>{user.content}</p>
+        </section>
+      )}
+
+      {contextText(context) && (
+        <section className="agent-context">
+          <span>上下文</span>
+          <p>{contextText(context)}</p>
+        </section>
+      )}
+
+      {assistant?.status === 'loading' ? (
+        <section className="agent-steps" aria-label="Hermes Agent 正在处理">
+          {(assistant.loadingSteps || []).map((step, index) => (
+            <span key={step} style={{ '--delay': `${index * 130}ms` }}>
+              <Loader2 size={14} />
+              {step}
+            </span>
+          ))}
+        </section>
+      ) : (
+        assistant?.content && (
+          <section className="agent-answer">
+            <ReactMarkdown remarkPlugins={[remarkGfm]}>{normalizeMarkdown(assistant.content)}</ReactMarkdown>
+          </section>
+        )
+      )}
+
+      {actions.length > 0 && (
+        <section className="agent-tools">
+          {actions.map((action, index) => (
+            <span className={action.status || 'executed'} key={`${action.action}-${action.symbol}-${index}`}>
+              {actionIcon?.(action)}
+              <b>{actionStatusLabels[action.status || 'executed'] || '已执行'}</b>
+              <em>{action.risk || 'low'}</em>
+              <strong>{action.label}</strong>
+              {action.result && <small>{action.result}</small>}
+              {action.detail && <small>{action.detail}</small>}
+            </span>
+          ))}
+        </section>
+      )}
+
+      {assistant && assistant.id !== 'welcome' && assistant.status !== 'loading' && (
+        <div className="agent-run-actions">
+          {assistant.status === 'error' && assistant.retryQuestion && (
+            <button type="button" onClick={() => onRetry?.(assistant.retryQuestion)} disabled={isSending}>
+              <RotateCcw size={14} />
+              重试
+            </button>
+          )}
+          <button type="button" onClick={() => onCopy(assistant)}>
+            <Clipboard size={14} />
+            {copiedId === assistant.id ? '已复制' : '复制结果'}
+          </button>
+        </div>
+      )}
+    </article>
+  )
+}
+
 export default function AiPanel({
   activeProjectId,
   actionIcon,
   actionStatusLabels = {},
+  agentTools = [],
   currentContext,
+  hermesStatus,
   isSending = false,
   isCreatingProject = false,
   messages,
@@ -56,20 +215,39 @@ export default function AiPanel({
 }) {
   const [question, setQuestion] = useState('')
   const [copiedId, setCopiedId] = useState('')
-  const messagesEndRef = useRef(null)
-  const hasMessages = messages.some((message) => message.id !== 'welcome')
-  const lastMessage = messages.at(-1)
+  const agentProfile = hermesStatus?.agent || {}
+  const configuredMode = agentProfile.default_mode || 'ask'
+  const [mode, setMode] = useState(configuredMode)
+  const runsEndRef = useRef(null)
+  const configuredModeRef = useRef(configuredMode)
+  const runs = useMemo(() => pairAgentRuns(messages), [messages])
+  const hasRuns = runs.some((run) => run.id !== 'welcome')
+  const currentMode = AGENT_MODES.find((item) => item.value === mode) || AGENT_MODES[0]
+  const ModeIcon = currentMode.icon
+  const runtimeReady = Boolean(hermesStatus?.available)
+  const canSubmit = question.trim() && !isSending
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ block: 'end' })
-  }, [messages.length, lastMessage?.content])
+    if (configuredMode && configuredMode !== configuredModeRef.current) {
+      configuredModeRef.current = configuredMode
+      setMode(configuredMode)
+    }
+  }, [configuredMode])
 
-  const canSubmit = question.trim() && !isSending
+  useEffect(() => {
+    runsEndRef.current?.scrollIntoView({ block: 'end' })
+  }, [runs.length, pendingQuestion])
+
+  function buildQuestion() {
+    const text = question.trim()
+    if (!currentMode.prompt || text.startsWith(currentMode.prompt)) return text
+    return `${currentMode.prompt}${text}`
+  }
 
   function handleSubmit(event) {
     event.preventDefault()
     if (!canSubmit) return
-    onAsk(question.trim())
+    onAsk(buildQuestion())
     setQuestion('')
   }
 
@@ -77,7 +255,7 @@ export default function AiPanel({
     if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return
     event.preventDefault()
     if (canSubmit) {
-      onAsk(question.trim())
+      onAsk(buildQuestion())
       setQuestion('')
     }
   }
@@ -89,19 +267,38 @@ export default function AiPanel({
   }
 
   return (
-    <aside className="ai-panel">
-      <div className="ai-panel-sticky">
-        <div className="panel-head">
+    <aside className="ai-panel agent-panel">
+      <div className="agent-header">
+        <div className="agent-title">
           <div>
-            <p className="section-kicker">AI</p>
-            <h2>智能分析</h2>
+            <p className="section-kicker">{agentProfile.source || 'NousResearch/hermes-agent'}</p>
+            <h2>{agentProfile.name || 'Hermes Agent'}</h2>
           </div>
           <Sparkles size={20} />
         </div>
 
-        <div className="chat-project-bar">
+        <div className="agent-runtime">
+          <span className={runtimeReady ? 'ready' : 'missing'}>
+            <TerminalSquare size={15} />
+            CLI：{runtimeReady ? '已检测' : '未检测'}
+          </span>
+          <span>
+            <Settings2 size={15} />
+            {hermesStatus?.enabled ? '调度启用' : '调度关闭'}
+          </span>
+          <span>
+            <Bot size={15} />
+            {agentProfile.model || 'gpt-4o-mini'}
+          </span>
+          <span>
+            <FileText size={15} />
+            工具 {agentTools.length}
+          </span>
+        </div>
+
+        <div className="agent-project-bar">
           <label>
-            <span>当前对话</span>
+            <span>Workspace</span>
             <select value={activeProjectId} onChange={(event) => onProjectChange(event.target.value)}>
               {projects.map((project) => (
                 <option key={project.id} value={project.id}>
@@ -116,75 +313,80 @@ export default function AiPanel({
             新建
           </button>
         </div>
-        {contextText(currentContext) && <p className="chat-context-line">上下文：{contextText(currentContext)}</p>}
+
+        {contextText(currentContext) && (
+          <div className="agent-live-context">
+            <span>Market Context</span>
+            <strong>{contextText(currentContext)}</strong>
+          </div>
+        )}
+        {agentProfile.system_role && (
+          <div className="agent-live-context">
+            <span>Agent Role</span>
+            <strong>{agentProfile.system_role}</strong>
+          </div>
+        )}
       </div>
 
-      <div className="message-list">
-        {!hasMessages && <p className="empty-copy">这是一个独立对话，新的分析记录会从这里开始。</p>}
-        {messages.map((message) => (
-          <article className={`message ${message.role} ${message.status || ''}`} key={message.id}>
-            <div className="message-meta">
-              <strong>{message.role === 'user' ? '你' : 'AI'}</strong>
-              {message.created_at && <time>{formatMessageTime(message.created_at)}</time>}
-            </div>
-            {message.status === 'loading' ? (
-              <div className="thinking-steps" aria-label="AI 正在处理">
-                {(message.loadingSteps || []).map((step, index) => (
-                  <span key={step} style={{ '--delay': `${index * 130}ms` }}>
-                    <Loader2 size={14} />
-                    {step}
-                  </span>
-                ))}
-              </div>
-            ) : (
-              <div className="message-markdown">
-                <ReactMarkdown remarkPlugins={[remarkGfm]}>{normalizeMarkdown(message.content)}</ReactMarkdown>
-              </div>
-            )}
-            {contextText(message.context) && <p className="message-context">依据：{contextText(message.context)}</p>}
-            {message.actions?.length > 0 && (
-              <div className="command-actions">
-                {message.actions.map((action, index) => (
-                  <span className={action.status || 'executed'} key={`${action.action}-${action.symbol}-${index}`}>
-                    {actionIcon?.(action)}
-                    <b>{actionStatusLabels[action.status || 'executed'] || '已执行'}</b>
-                    {action.label}
-                  </span>
-                ))}
-              </div>
-            )}
-            {message.role === 'assistant' && message.id !== 'welcome' && message.status !== 'loading' && (
-              <div className="message-tools">
-                {message.status === 'error' && message.retryQuestion && (
-                  <button type="button" onClick={() => onRetry?.(message.retryQuestion)} disabled={isSending}>
-                    <RotateCcw size={14} />
-                    重试
-                  </button>
-                )}
-                <button type="button" onClick={() => copyMessage(message)}>
-                  <Clipboard size={14} />
-                  {copiedId === message.id ? '已复制' : '复制'}
-                </button>
-              </div>
-            )}
-          </article>
+      <div className="agent-runs">
+        {!hasRuns && (
+          <div className="agent-empty">
+            <Bot size={20} />
+            <p>选择任务模式，交给 Hermes Agent 读取行情上下文、规划动作并返回结构化结果。</p>
+          </div>
+        )}
+        {runs.map((run) => (
+          <HermesRun
+            actionIcon={actionIcon}
+            actionStatusLabels={actionStatusLabels}
+            copiedId={copiedId}
+            isSending={isSending}
+            key={run.id}
+            onCopy={copyMessage}
+            onRetry={onRetry}
+            run={run}
+          />
         ))}
-        <div ref={messagesEndRef} aria-hidden="true" />
+        <div ref={runsEndRef} aria-hidden="true" />
       </div>
 
-      <form className="ai-form" onSubmit={handleSubmit}>
-        {pendingQuestion && <p className="pending-copy">正在处理：{pendingQuestion}</p>}
-        <textarea
-          disabled={isSending}
-          onKeyDown={handleKeyDown}
-          value={question}
-          onChange={(event) => setQuestion(event.target.value)}
-          placeholder="输入问题或指令，例如：盯盘 600519 突破 1% 邮箱提醒我"
-          rows={4}
-        />
+      <form className="agent-composer" onSubmit={handleSubmit}>
+        <div className="agent-mode-switch" aria-label="任务模式">
+          {AGENT_MODES.map((item) => {
+            const Icon = item.icon
+            return (
+              <button
+                aria-pressed={mode === item.value}
+                className={mode === item.value ? 'active' : ''}
+                key={item.value}
+                onClick={() => setMode(item.value)}
+                type="button"
+              >
+                <Icon size={15} />
+                {item.label}
+              </button>
+            )
+          })}
+        </div>
+        {pendingQuestion && <p className="pending-copy">正在运行：{pendingQuestion}</p>}
+        <label>
+          <span>
+            <ModeIcon size={15} />
+            {currentMode.label} Run
+          </span>
+          <textarea
+            disabled={isSending}
+            onChange={(event) => setQuestion(event.target.value)}
+            onKeyDown={handleKeyDown}
+            placeholder="输入目标，例如：结合上海电力近几年趋势判断 6 月用电高峰影响"
+            rows={4}
+            value={question}
+          />
+        </label>
         <button type="submit" disabled={!canSubmit}>
-          {isSending ? <Loader2 className="spin" size={17} /> : <SendHorizontal size={17} />}
-          {isSending ? '分析中' : '发送'}
+          {isSending ? <Loader2 className="spin" size={17} /> : <Play size={17} />}
+          {isSending ? '运行中' : '启动'}
+          <SendHorizontal size={15} />
         </button>
       </form>
     </aside>

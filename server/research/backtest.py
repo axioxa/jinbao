@@ -30,6 +30,80 @@ def trade_count(position: pd.Series) -> int:
     return int(position.diff().abs().fillna(0).sum() / 2)
 
 
+def apply_vectorbt_backtest(
+    close: pd.Series,
+    position: pd.Series,
+    initial_cash: float,
+    fee_rate: float,
+    slippage_rate: float,
+) -> tuple[pd.Series, pd.Series, str]:
+    import vectorbt as vbt
+
+    indexed_close = close.astype(float).copy()
+    indexed_close.index = pd.RangeIndex(len(indexed_close))
+    indexed_position = position.reindex(close.index).fillna(0).astype(float)
+    indexed_position.index = indexed_close.index
+    position_delta = indexed_position.diff().fillna(indexed_position)
+    entries = position_delta > 0
+    exits = position_delta < 0
+    portfolio = vbt.Portfolio.from_signals(
+        indexed_close,
+        entries,
+        exits,
+        init_cash=initial_cash,
+        fees=fee_rate,
+        slippage=slippage_rate,
+        freq="1D",
+    )
+    equity = portfolio.value()
+    equity.index = close.index
+    strategy_returns = equity.pct_change().fillna(0)
+    return equity, strategy_returns, "vectorbt"
+
+
+def internal_backtest_series(
+    close: pd.Series,
+    position: pd.Series,
+    initial_cash: float,
+    fee_rate: float,
+    slippage_rate: float,
+) -> tuple[pd.Series, pd.Series, str]:
+    returns = close.pct_change().fillna(0)
+    shifted_position = position.shift(1).fillna(0)
+    turnover = position.diff().abs().fillna(0)
+    cost = turnover * (fee_rate + slippage_rate)
+    strategy_returns = shifted_position * returns - cost
+    equity = (1 + strategy_returns).cumprod() * initial_cash
+    return equity, strategy_returns, "internal"
+
+
+def quantstats_metrics(strategy_returns: pd.Series, frame: pd.DataFrame) -> tuple[dict[str, float], str]:
+    try:
+        import quantstats as qs
+
+        returns = strategy_returns.fillna(0).astype(float)
+        if not isinstance(returns.index, pd.DatetimeIndex):
+            time_values = pd.to_numeric(frame.get("time"), errors="coerce")
+            if len(time_values) == len(returns) and time_values.notna().any():
+                index = pd.to_datetime(time_values, unit="s", errors="coerce")
+            else:
+                index = pd.date_range(end=pd.Timestamp.today().normalize(), periods=len(returns), freq="B")
+            if index.isna().any():
+                index = pd.date_range(end=pd.Timestamp.today().normalize(), periods=len(returns), freq="B")
+            returns = pd.Series(returns.to_numpy(), index=index)
+        return (
+            {
+                "cagr": clean(qs.stats.cagr(returns) * 100, 2),
+                "sortino": clean(qs.stats.sortino(returns), 2),
+                "calmar": clean(qs.stats.calmar(returns), 2),
+                "volatility": clean(qs.stats.volatility(returns) * 100, 2),
+            },
+            "quantstats",
+        )
+    except Exception:
+        return {}, "internal"
+
+
 def build_position(frame: pd.DataFrame, strategy: dict[str, Any], config: dict[str, Any]) -> tuple[pd.Series, str]:
     strategy_type = str(strategy.get("type") or config.get("backtest", {}).get("default_strategy") or "ma_cross")
     indicators = compute_indicators(frame.to_dict("records"), config)["frame"]
@@ -91,11 +165,22 @@ def run_backtest(
     position, rule_text = build_position(frame, strategy, config)
     close = frame["close"]
     returns = close.pct_change().fillna(0)
-    shifted_position = position.shift(1).fillna(0)
-    turnover = position.diff().abs().fillna(0)
-    cost = turnover * (fee_rate + slippage_rate)
-    strategy_returns = shifted_position * returns - cost
-    equity = (1 + strategy_returns).cumprod() * initial_cash
+    try:
+        equity, strategy_returns, engine = apply_vectorbt_backtest(
+            close,
+            position,
+            initial_cash,
+            fee_rate,
+            slippage_rate,
+        )
+    except Exception:
+        equity, strategy_returns, engine = internal_backtest_series(
+            close,
+            position,
+            initial_cash,
+            fee_rate,
+            slippage_rate,
+        )
     benchmark_equity = (1 + returns).cumprod() * initial_cash
 
     trade_returns = strategy_returns[position.shift(1).fillna(0) > 0]
@@ -107,6 +192,7 @@ def run_backtest(
     profit_factor = abs(wins.sum() / losses.sum()) if len(losses) and losses.sum() else 0
     total_return = equity.iloc[-1] / initial_cash - 1
     benchmark_return = benchmark_equity.iloc[-1] / initial_cash - 1
+    performance_metrics, analytics_engine = quantstats_metrics(strategy_returns, frame)
 
     curve = []
     for index, row in frame.tail(90).iterrows():
@@ -124,7 +210,8 @@ def run_backtest(
     return {
         "symbol": symbol,
         "ok": True,
-        "engine": "internal",
+        "engine": engine,
+        "analytics_engine": analytics_engine,
         "strategy": {
             "type": str(strategy.get("type") or config.get("backtest", {}).get("default_strategy") or "ma_cross"),
             "rule": rule_text,
@@ -142,9 +229,9 @@ def run_backtest(
             "trade_count": trade_count(position),
             "exposure": clean(position.mean() * 100, 2),
             "last_signal": last_signal,
+            **performance_metrics,
         },
         "equity_curve": curve,
         "data_points": len(frame),
         "message": "回测使用收盘价信号与下一根 K 线收益，已扣除配置中的手续费和滑点。",
     }
-

@@ -107,6 +107,8 @@ function ResearchConfigForm({ initialData, onSaved, userId }) {
   }
 
   const qlib = serverData?.capabilities?.qlib
+  const hermes = serverData?.capabilities?.hermes
+  const agent = config.hermes?.agent || {}
 
   return (
     <div className="rounded-lg border border-slate-600/20 bg-slate-900/40 p-5">
@@ -291,7 +293,7 @@ function ResearchConfigForm({ initialData, onSaved, userId }) {
         </div>
       </Section>
 
-      <Section title="Hermes 调度">
+      <Section title="Hermes Agent 调度">
         <div className="mb-4 flex flex-wrap items-center gap-4">
           <label className="inline-flex items-center gap-2 text-sm text-slate-200">
             <input
@@ -299,8 +301,11 @@ function ResearchConfigForm({ initialData, onSaved, userId }) {
               onChange={(event) => setValue(['hermes', 'enabled'], event.target.checked)}
               type="checkbox"
             />
-            启用 Hermes
+            启用 NousResearch/hermes-agent
           </label>
+          <span className={hermes?.available ? 'text-sm text-emerald-300' : 'text-sm text-amber-200'}>
+            CLI：{hermes?.available ? '已检测' : '未检测'}
+          </span>
           {CHANNELS.map((channel) => (
             <label className="inline-flex items-center gap-2 text-sm text-slate-300" key={channel.value}>
               <input
@@ -311,6 +316,133 @@ function ResearchConfigForm({ initialData, onSaved, userId }) {
               {channel.label}
             </label>
           ))}
+        </div>
+        <div className="mb-4 grid gap-3 text-sm leading-normal text-slate-400 lg:grid-cols-2">
+          <p className="m-0">
+            仓库：
+            <a
+              className="text-amber-200 hover:text-amber-100"
+              href={hermes?.repo_url || 'https://github.com/NousResearch/hermes-agent'}
+              rel="noreferrer"
+              target="_blank"
+            >
+              NousResearch/hermes-agent
+            </a>
+          </p>
+          <p className="m-0">
+            安装：
+            <code className="break-all text-slate-200">
+              {hermes?.install_command_windows || 'iex (irm https://hermes-agent.nousresearch.com/install.ps1)'}
+            </code>
+          </p>
+        </div>
+        <div className="mb-5 grid gap-4 border-t border-slate-700/50 pt-4 md:grid-cols-2">
+          <Field label="智能体名称">
+            <input
+              className={inputClass()}
+              onChange={(event) => setValue(['hermes', 'agent', 'name'], event.target.value)}
+              value={agent.name || 'Hermes Agent'}
+            />
+          </Field>
+          <Field label="实现来源">
+            <input
+              className={inputClass()}
+              onChange={(event) => setValue(['hermes', 'agent', 'source'], event.target.value)}
+              value={agent.source || 'NousResearch/hermes-agent'}
+            />
+          </Field>
+          <Field label="仓库地址">
+            <input
+              className={inputClass()}
+              onChange={(event) => setValue(['hermes', 'agent', 'repo_url'], event.target.value)}
+              value={agent.repo_url || ''}
+            />
+          </Field>
+          <Field label="文档地址">
+            <input
+              className={inputClass()}
+              onChange={(event) => setValue(['hermes', 'agent', 'docs_url'], event.target.value)}
+              value={agent.docs_url || ''}
+            />
+          </Field>
+          <Field label="CLI 命令">
+            <input
+              className={inputClass()}
+              onChange={(event) => setValue(['hermes', 'agent', 'cli_command'], event.target.value)}
+              value={agent.cli_command || 'hermes'}
+            />
+          </Field>
+          <Field label="默认模式">
+            <select
+              className={inputClass()}
+              onChange={(event) => setValue(['hermes', 'agent', 'default_mode'], event.target.value)}
+              value={agent.default_mode || 'ask'}
+            >
+              <option value="ask">Ask</option>
+              <option value="analyze">Analyze</option>
+              <option value="watch">Watch</option>
+              <option value="brief">Brief</option>
+            </select>
+          </Field>
+          <Field label="接口类型">
+            <input
+              className={inputClass()}
+              onChange={(event) => setValue(['hermes', 'agent', 'api_provider'], event.target.value)}
+              value={agent.api_provider || 'OpenAI Compatible'}
+            />
+          </Field>
+          <Field label="OpenAI 接口地址">
+            <input
+              className={inputClass()}
+              onChange={(event) => setValue(['hermes', 'agent', 'api_base_url'], event.target.value)}
+              value={agent.api_base_url || 'https://api.sublyx.org'}
+            />
+          </Field>
+          <Field label="模型">
+            <input
+              className={inputClass()}
+              onChange={(event) => setValue(['hermes', 'agent', 'model'], event.target.value)}
+              value={agent.model || 'gpt-4o-mini'}
+            />
+          </Field>
+          <Field label="API Key 环境变量">
+            <input
+              className={inputClass()}
+              onChange={(event) => setValue(['hermes', 'agent', 'api_key_env'], event.target.value)}
+              value={agent.api_key_env || 'STOCK_LOBSTER_AI_API_KEY'}
+            />
+          </Field>
+          <Field label="初始化命令">
+            <input
+              className={inputClass()}
+              onChange={(event) => setValue(['hermes', 'agent', 'setup_command'], event.target.value)}
+              value={agent.setup_command || 'hermes setup --portal'}
+            />
+          </Field>
+          <Field label="网关命令">
+            <input
+              className={inputClass()}
+              onChange={(event) => setValue(['hermes', 'agent', 'gateway_command'], event.target.value)}
+              value={agent.gateway_command || 'hermes gateway'}
+            />
+          </Field>
+          <label className="flex items-center gap-2 self-end text-sm text-slate-300">
+            <input
+              checked={Boolean(agent.use_cli_runtime)}
+              onChange={(event) => setValue(['hermes', 'agent', 'use_cli_runtime'], event.target.checked)}
+              type="checkbox"
+            />
+            启用真实 CLI runtime
+          </label>
+          <div className="md:col-span-2">
+            <Field label="系统角色">
+              <textarea
+                className={`${inputClass()} min-h-24 py-3`}
+                onChange={(event) => setValue(['hermes', 'agent', 'system_role'], event.target.value)}
+                value={agent.system_role || ''}
+              />
+            </Field>
+          </div>
         </div>
         <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
           {(config.hermes?.tasks || []).map((task) => (

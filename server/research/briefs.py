@@ -4,6 +4,11 @@ from datetime import datetime
 from typing import Any
 
 
+HERMES_AGENT_NAME = "NousResearch/hermes-agent"
+HERMES_AGENT_REPO_URL = "https://github.com/NousResearch/hermes-agent"
+HERMES_AGENT_DOCS_URL = "https://hermes-agent.nousresearch.com/docs/"
+
+
 def build_research_brief(
     signals: list[dict[str, Any]],
     indices: list[dict[str, Any]],
@@ -57,15 +62,15 @@ def build_research_brief(
         )
 
     summary = (
-        f"当前观察池平均技术分 {average_score}，指数均值 {market_average:+.2f}%，市场状态{market_tone}。"
-        f" 强势观察 {len(strong)} 只，弱势回避 {len(weak)} 只。"
+        f"当前观察池覆盖 {len(ranked)} 只股票，指数均值 {market_average:+.2f}%，市场状态{market_tone}。"
+        f" 结构偏强 {len(strong)} 只，明显承压 {len(weak)} 只。"
     )
     if config.get("ai", {}).get("risk_disclaimer", True):
         summary += " 本简报只作为技术研究辅助，不构成投资建议。"
 
     return {
         "mode": mode,
-        "title": "进宝 AI 技术研究简报",
+        "title": "进宝 AI 盘面观察简报",
         "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "summary": summary,
         "market": {
@@ -87,6 +92,11 @@ def build_research_brief(
 
 def build_hermes_tasks(config: dict[str, Any]) -> list[dict[str, Any]]:
     hermes = config.get("hermes", {})
+    agent = hermes.get("agent", {})
+    agent_name = str(agent.get("source") or agent.get("name") or HERMES_AGENT_NAME)
+    agent_repo = str(agent.get("repo_url") or HERMES_AGENT_REPO_URL)
+    agent_docs = str(agent.get("docs_url") or HERMES_AGENT_DOCS_URL)
+    system_role = str(agent.get("system_role") or "进宝股票研究助理，负责结构化技术简报。")
     tasks = []
     for task in hermes.get("tasks", []):
         if not task.get("enabled"):
@@ -96,16 +106,18 @@ def build_hermes_tasks(config: dict[str, Any]) -> list[dict[str, Any]]:
         tasks.append(
             {
                 **task,
-                "agent": "Hermes",
+                "agent": agent_name,
+                "agent_repo": agent_repo,
+                "agent_docs": agent_docs,
                 "endpoint": "/api/research/brief",
                 "method": "POST",
                 "payload": {"mode": mode},
                 "prompt": (
-                    "调用进宝研究 API 生成结构化技术简报，"
-                    "保留数据依据、风险点、观察条件，并通过配置渠道推送给用户。"
+                    f"使用 {agent_name} 作为{system_role}"
+                    "调用进宝研究 API 生成结构化技术简报，保留数据依据、风险点、观察条件，"
+                    "并通过配置渠道推送给用户。"
                 ),
                 "channels": hermes.get("channels", ["browser"]),
             }
         )
     return tasks
-

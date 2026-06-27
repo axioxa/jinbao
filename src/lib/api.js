@@ -35,6 +35,10 @@ export function getOverview(userId) {
   return request(`/api/overview${suffix}`)
 }
 
+export function getAgentTools() {
+  return request('/api/agent/tools')
+}
+
 export function searchStocks(keyword) {
   return request(`/api/stocks/search?q=${encodeURIComponent(keyword)}`)
 }
@@ -185,6 +189,14 @@ export function getResearchSignals({ userId, symbols, period } = {}) {
   return request(`/api/research/signals${suffix}`)
 }
 
+export function getResearchToolSnapshot({ userId, symbol } = {}) {
+  const params = new URLSearchParams()
+  if (userId) params.set('user_id', userId)
+  if (symbol) params.set('symbol', symbol)
+  const suffix = params.toString() ? `?${params.toString()}` : ''
+  return request(`/api/research/tools/snapshot${suffix}`)
+}
+
 export function runResearchBacktest(payload) {
   return request('/api/research/backtest', {
     method: 'POST',
@@ -192,8 +204,67 @@ export function runResearchBacktest(payload) {
   })
 }
 
+export function getResearchDowTrend(payload) {
+  return request('/api/research/dow-trend', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
 export function createResearchBrief(payload) {
   return request('/api/research/brief', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function getWatchlistIntel({ symbols, credibility, limit } = {}) {
+  const params = new URLSearchParams()
+  if (symbols) params.set('symbols', symbols)
+  if (credibility) params.set('credibility', credibility)
+  if (limit) params.set('limit', String(limit))
+  const suffix = params.toString() ? `?${params.toString()}` : ''
+  return request(`/api/intel/watchlist${suffix}`)
+}
+
+export function collectWatchlistIntel(payload = {}) {
+  return request('/api/intel/collect', {
+    method: 'POST',
+    body: JSON.stringify({ mode: payload.mode || 'manual' }),
+  })
+}
+
+export function getIntelRuns(limit = 20) {
+  return request(`/api/intel/runs?limit=${encodeURIComponent(limit)}`)
+}
+
+export function createResearchIntent(payload) {
+  return request('/api/research/intent', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function getHermesTasks(userId) {
+  const suffix = userId ? `?user_id=${encodeURIComponent(userId)}` : ''
+  return request(`/api/research/hermes/tasks${suffix}`)
+}
+
+export function getWechatStatus(userId) {
+  const suffix = userId ? `?user_id=${encodeURIComponent(userId)}` : ''
+  return request(`/api/wechat/status${suffix}`)
+}
+
+export function getNotifications({ userId, limit = 20 } = {}) {
+  const params = new URLSearchParams()
+  if (userId) params.set('user_id', userId)
+  if (limit) params.set('limit', String(limit))
+  const suffix = params.toString() ? `?${params.toString()}` : ''
+  return request(`/api/notifications${suffix}`)
+}
+
+export function createPaperOrder(payload) {
+  return request('/api/paper/order', {
     method: 'POST',
     body: JSON.stringify(payload),
   })

@@ -29,21 +29,13 @@ def history_to_frame(history: list[dict[str, Any]]) -> pd.DataFrame:
     return frame.reset_index(drop=True)
 
 
-def compute_indicators(history: list[dict[str, Any]], config: dict[str, Any]) -> dict[str, Any]:
-    indicators_config = config.get("indicators", {})
-    frame = history_to_frame(history)
-    if frame.empty:
-        return {"latest": {}, "frame": frame, "data_points": 0}
-
-    close = frame["close"]
-    high = frame["high"].fillna(close)
-    low = frame["low"].fillna(close)
-    volume = frame["volume"].fillna(0)
-
-    for window in indicators_config.get("ma_windows", [5, 10, 20, 60]):
-        frame[f"ma_{window}"] = close.rolling(window).mean()
-        frame[f"ema_{window}"] = close.ewm(span=window, adjust=False).mean()
-
+def apply_pandas_indicators(
+    frame: pd.DataFrame,
+    close: pd.Series,
+    high: pd.Series,
+    low: pd.Series,
+    indicators_config: dict[str, Any],
+) -> None:
     rsi_window = int(indicators_config.get("rsi_window", 14))
     delta = close.diff()
     gain = delta.clip(lower=0).rolling(rsi_window).mean()
@@ -65,8 +57,6 @@ def compute_indicators(history: list[dict[str, Any]], config: dict[str, Any]) ->
     rolling_std = close.rolling(boll_window).std()
     frame["boll_upper"] = frame["boll_mid"] + rolling_std * boll_std
     frame["boll_lower"] = frame["boll_mid"] - rolling_std * boll_std
-    band_width = frame["boll_upper"] - frame["boll_lower"]
-    frame["boll_position"] = (close - frame["boll_lower"]) / band_width.replace(0, pd.NA)
 
     atr_window = int(indicators_config.get("atr_window", 14))
     previous_close = close.shift(1)
@@ -79,6 +69,110 @@ def compute_indicators(history: list[dict[str, Any]], config: dict[str, Any]) ->
         axis=1,
     ).max(axis=1)
     frame["atr"] = true_range.rolling(atr_window).mean()
+
+
+def apply_talib_indicators(
+    frame: pd.DataFrame,
+    close: pd.Series,
+    high: pd.Series,
+    low: pd.Series,
+    indicators_config: dict[str, Any],
+) -> str:
+    import talib
+
+    rsi_window = int(indicators_config.get("rsi_window", 14))
+    fast = int(indicators_config.get("macd_fast", 12))
+    slow = int(indicators_config.get("macd_slow", 26))
+    signal = int(indicators_config.get("macd_signal", 9))
+    boll_window = int(indicators_config.get("boll_window", 20))
+    boll_std = float(indicators_config.get("boll_std", 2.0))
+    atr_window = int(indicators_config.get("atr_window", 14))
+
+    close_values = close.astype(float).to_numpy()
+    high_values = high.astype(float).to_numpy()
+    low_values = low.astype(float).to_numpy()
+    frame["rsi"] = talib.RSI(close_values, timeperiod=rsi_window)
+    macd, macd_signal, macd_hist = talib.MACD(
+        close_values,
+        fastperiod=fast,
+        slowperiod=slow,
+        signalperiod=signal,
+    )
+    frame["macd"] = macd
+    frame["macd_signal"] = macd_signal
+    frame["macd_hist"] = macd_hist
+    boll_upper, boll_mid, boll_lower = talib.BBANDS(
+        close_values,
+        timeperiod=boll_window,
+        nbdevup=boll_std,
+        nbdevdn=boll_std,
+        matype=0,
+    )
+    frame["boll_mid"] = boll_mid
+    frame["boll_upper"] = boll_upper
+    frame["boll_lower"] = boll_lower
+    frame["atr"] = talib.ATR(high_values, low_values, close_values, timeperiod=atr_window)
+    return "talib"
+
+
+def apply_ta_indicators(
+    frame: pd.DataFrame,
+    close: pd.Series,
+    high: pd.Series,
+    low: pd.Series,
+    indicators_config: dict[str, Any],
+) -> str:
+    from ta.momentum import RSIIndicator
+    from ta.trend import MACD
+    from ta.volatility import AverageTrueRange, BollingerBands
+
+    rsi_window = int(indicators_config.get("rsi_window", 14))
+    fast = int(indicators_config.get("macd_fast", 12))
+    slow = int(indicators_config.get("macd_slow", 26))
+    signal = int(indicators_config.get("macd_signal", 9))
+    boll_window = int(indicators_config.get("boll_window", 20))
+    boll_std = float(indicators_config.get("boll_std", 2.0))
+    atr_window = int(indicators_config.get("atr_window", 14))
+
+    frame["rsi"] = RSIIndicator(close=close, window=rsi_window).rsi()
+    macd = MACD(close=close, window_fast=fast, window_slow=slow, window_sign=signal)
+    frame["macd"] = macd.macd()
+    frame["macd_signal"] = macd.macd_signal()
+    frame["macd_hist"] = macd.macd_diff()
+    boll = BollingerBands(close=close, window=boll_window, window_dev=boll_std)
+    frame["boll_mid"] = boll.bollinger_mavg()
+    frame["boll_upper"] = boll.bollinger_hband()
+    frame["boll_lower"] = boll.bollinger_lband()
+    frame["atr"] = AverageTrueRange(high=high, low=low, close=close, window=atr_window).average_true_range()
+    return "ta"
+
+
+def compute_indicators(history: list[dict[str, Any]], config: dict[str, Any]) -> dict[str, Any]:
+    indicators_config = config.get("indicators", {})
+    frame = history_to_frame(history)
+    if frame.empty:
+        return {"latest": {}, "frame": frame, "data_points": 0, "engine": "none"}
+
+    close = frame["close"]
+    high = frame["high"].fillna(close)
+    low = frame["low"].fillna(close)
+    volume = frame["volume"].fillna(0)
+
+    for window in indicators_config.get("ma_windows", [5, 10, 20, 60]):
+        frame[f"ma_{window}"] = close.rolling(window).mean()
+        frame[f"ema_{window}"] = close.ewm(span=window, adjust=False).mean()
+
+    engine = "pandas"
+    try:
+        engine = apply_talib_indicators(frame, close, high, low, indicators_config)
+    except Exception:
+        try:
+            engine = apply_ta_indicators(frame, close, high, low, indicators_config)
+        except Exception:
+            apply_pandas_indicators(frame, close, high, low, indicators_config)
+    band_width = frame["boll_upper"] - frame["boll_lower"]
+    frame["boll_position"] = (close - frame["boll_lower"]) / band_width.replace(0, pd.NA)
+
     frame["atr_pct"] = frame["atr"] / close * 100
 
     volume_window = int(indicators_config.get("volume_window", 20))
@@ -117,5 +211,4 @@ def compute_indicators(history: list[dict[str, Any]], config: dict[str, Any]) ->
         latest[f"ma_{window}"] = clean_number(last.get(f"ma_{window}"), 3)
         latest[f"ema_{window}"] = clean_number(last.get(f"ema_{window}"), 3)
 
-    return {"latest": latest, "frame": frame, "data_points": len(frame)}
-
+    return {"latest": latest, "frame": frame, "data_points": len(frame), "engine": engine}

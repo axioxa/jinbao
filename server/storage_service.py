@@ -36,13 +36,37 @@ except Exception:  # pragma: no cover - local fallback still keeps the app usabl
 
 from research.backtest import run_backtest
 from research.briefs import build_hermes_tasks, build_research_brief
-from research.config import DEFAULT_RESEARCH_CONFIG, normalize_research_config
+from research.config import DEFAULT_RESEARCH_CONFIG, as_int, normalize_research_config
+from research.dow_theory import analyze_dow_trend
 from research.integrations import research_capabilities
+from research.intent import build_intent_item
+from research.intel import INTEL_CREDIBILITY, collect_watchlist_intel
+from research.openbb_adapter import openbb_status
+from research.qlib_adapter import qlib_snapshot
 from research.signals import analyze_symbol
 
 
 ROOT = Path(__file__).resolve().parent
 DB_PATH = ROOT / "stock_lobster.sqlite3"
+
+
+def load_local_env() -> None:
+    env_paths = [ROOT.parent / ".env.server.local", ROOT.parent / ".env.local"]
+    for env_path in env_paths:
+        if not env_path.exists():
+            continue
+        for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            key = key.strip()
+            value = value.strip().strip('"').strip("'")
+            if key and key not in os.environ:
+                os.environ[key] = value
+
+
+load_local_env()
 
 SEED_STOCKS = [
     {"symbol": "600519", "name": "贵州茅台", "price": 1688.0},
@@ -176,9 +200,203 @@ DATE_KLINE_PERIODS = {"day", "week", "month", "quarter", "year"}
 SYMBOL_RE = re.compile(r"(?<!\d)(\d{6})(?!\d)")
 NUMBER_RE = re.compile(r"[-+]?\d+(?:\.\d+)?")
 DEFAULT_CHANNELS = ["browser"]
-ALLOWED_AI_ACTIONS = {"show_stock", "add_watchlist", "create_alert", "clear_alerts"}
 ALLOWED_ALERT_METRICS = set(METRIC_LABELS)
 ALLOWED_ALERT_CONDITIONS = set(CONDITION_LABELS)
+AGENT_TOOLS: dict[str, dict[str, Any]] = {
+    "show_view": {
+        "label": "切换页面",
+        "method": "client",
+        "endpoint": "workspace.view",
+        "risk": "low",
+        "schema": {"view": "market|research|intel|settings"},
+    },
+    "show_stock": {
+        "label": "打开股票行情",
+        "method": "client",
+        "endpoint": "/api/stocks/{symbol}/quote",
+        "risk": "low",
+        "schema": {"symbol": "6位股票代码", "panels": ["quote", "chart", "alerts"]},
+    },
+    "search_stock": {
+        "label": "搜索股票",
+        "method": "GET",
+        "endpoint": "/api/stocks/search",
+        "risk": "low",
+        "schema": {"keyword": "股票名称或代码"},
+    },
+    "get_quote": {
+        "label": "读取实时行情",
+        "method": "GET",
+        "endpoint": "/api/stocks/{symbol}/quote",
+        "risk": "low",
+        "schema": {"symbol": "6位股票代码"},
+    },
+    "get_history": {
+        "label": "读取K线",
+        "method": "GET",
+        "endpoint": "/api/stocks/{symbol}/history",
+        "risk": "low",
+        "schema": {"symbol": "6位股票代码", "period": "time|five_day|1m|5m|15m|30m|60m|day|week|month"},
+    },
+    "add_watchlist": {
+        "label": "加入自选",
+        "method": "POST",
+        "endpoint": "/api/watchlist",
+        "risk": "low",
+        "schema": {"symbol": "6位股票代码"},
+    },
+    "remove_watchlist": {
+        "label": "移出自选",
+        "method": "DELETE",
+        "endpoint": "/api/watchlist/{symbol}",
+        "risk": "medium",
+        "schema": {"symbol": "6位股票代码"},
+        "requires_confirmation": True,
+    },
+    "create_alert": {
+        "label": "创建盯盘",
+        "method": "POST",
+        "endpoint": "/api/alerts",
+        "risk": "medium",
+        "schema": {
+            "symbol": "6位股票代码",
+            "metric": "price|change_percent|volume_ratio|ma20_break|small_order_burst_proxy",
+            "condition": "above|below",
+            "threshold": "数字",
+            "channels": ["browser", "wechat", "email", "sms"],
+        },
+    },
+    "delete_alert": {
+        "label": "删除盯盘",
+        "method": "DELETE",
+        "endpoint": "/api/alerts/{alert_id}",
+        "risk": "high",
+        "schema": {"alert_id": "盯盘规则ID"},
+        "requires_confirmation": True,
+    },
+    "clear_alerts": {
+        "label": "清空盯盘",
+        "method": "DELETE",
+        "endpoint": "/api/alerts",
+        "risk": "high",
+        "schema": {"scope": "current_user"},
+        "requires_confirmation": True,
+    },
+    "create_research_brief": {
+        "label": "生成研究简报",
+        "method": "POST",
+        "endpoint": "/api/research/brief",
+        "risk": "low",
+        "schema": {"mode": "daily|weekly", "symbols": ["6位股票代码"]},
+    },
+    "run_backtest": {
+        "label": "运行策略回测",
+        "method": "POST",
+        "endpoint": "/api/research/backtest",
+        "risk": "low",
+        "schema": {"symbol": "6位股票代码", "period": "day|week|month|60m", "strategy": {"type": "ma_cross|macd_trend|rsi_reversion|boll_breakout"}},
+    },
+    "run_dow_trend": {
+        "label": "运行道氏趋势分析",
+        "method": "POST",
+        "endpoint": "/api/research/dow-trend",
+        "risk": "low",
+        "schema": {
+            "symbol": "6位股票代码",
+            "period": "day|week|month",
+            "lookback_bars": 120,
+            "projection_bars": 18,
+            "pivot_window": 4,
+        },
+    },
+    "get_research_overview": {
+        "label": "读取研究台概览",
+        "method": "GET",
+        "endpoint": "/api/research/overview",
+        "risk": "low",
+        "schema": {"symbols": ["6位股票代码"]},
+    },
+    "get_research_signals": {
+        "label": "读取研究信号",
+        "method": "GET",
+        "endpoint": "/api/research/signals",
+        "risk": "low",
+        "schema": {"symbols": ["6位股票代码"], "period": "day|week|month|60m"},
+    },
+    "create_research_intent": {
+        "label": "生成研究意图",
+        "method": "POST",
+        "endpoint": "/api/research/intent",
+        "risk": "low",
+        "schema": {"symbols": ["6位股票代码"], "period": "day|week|month", "lookback_bars": 260, "use_hermes": True},
+    },
+    "get_hermes_tasks": {
+        "label": "读取 Hermes 任务",
+        "method": "GET",
+        "endpoint": "/api/research/hermes/tasks",
+        "risk": "low",
+        "schema": {"user_id": "当前用户ID"},
+    },
+    "get_watchlist_intel": {
+        "label": "读取自选情报",
+        "method": "GET",
+        "endpoint": "/api/intel/watchlist",
+        "risk": "low",
+        "schema": {"symbols": ["6位股票代码"], "credibility": "A|B|C|D", "limit": 120},
+    },
+    "collect_watchlist_intel": {
+        "label": "采集自选情报",
+        "method": "POST",
+        "endpoint": "/api/intel/collect",
+        "risk": "medium",
+        "schema": {"mode": "manual|noon|evening"},
+    },
+    "create_wechat_bind_code": {
+        "label": "创建微信绑定码",
+        "method": "POST",
+        "endpoint": "/api/wechat/bind-code",
+        "risk": "medium",
+        "schema": {"user_id": "当前用户ID"},
+    },
+    "get_wechat_status": {
+        "label": "读取微信绑定状态",
+        "method": "GET",
+        "endpoint": "/api/wechat/status",
+        "risk": "low",
+        "schema": {"user_id": "当前用户ID"},
+    },
+    "test_wechat_push": {
+        "label": "测试微信推送",
+        "method": "POST",
+        "endpoint": "/api/wechat/test-push",
+        "risk": "medium",
+        "schema": {"content": "测试消息"},
+    },
+    "unbind_wechat": {
+        "label": "解绑微信",
+        "method": "POST",
+        "endpoint": "/api/wechat/unbind",
+        "risk": "high",
+        "schema": {"user_id": "当前用户ID"},
+        "requires_confirmation": True,
+    },
+    "get_notifications": {
+        "label": "读取通知记录",
+        "method": "GET",
+        "endpoint": "/api/notifications",
+        "risk": "low",
+        "schema": {"limit": 20},
+    },
+    "paper_order": {
+        "label": "模拟交易下单",
+        "method": "POST",
+        "endpoint": "/api/paper/order",
+        "risk": "high",
+        "schema": {"symbol": "6位股票代码", "side": "buy|sell", "quantity": "正整数"},
+        "requires_confirmation": True,
+    },
+}
+ALLOWED_AI_ACTIONS = set(AGENT_TOOLS)
 DEFAULT_USER_ID = "demo-a"
 DEFAULT_CHAT_PROJECT_ID = "stock-workbench"
 DEFAULT_LEGACY_STOCK_LOBSTER_DIR = Path("/opt/xiaozuo-toolbox/data/stock_lobster_chat")
@@ -306,6 +524,21 @@ def compact_json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
+def agent_tool_specs() -> list[dict[str, Any]]:
+    return [
+        {
+            "action": action,
+            "label": meta["label"],
+            "method": meta["method"],
+            "endpoint": meta["endpoint"],
+            "risk": meta["risk"],
+            "schema": meta["schema"],
+            "requires_confirmation": bool(meta.get("requires_confirmation", False)),
+        }
+        for action, meta in AGENT_TOOLS.items()
+    ]
+
+
 def normalize_user_id(user_id: str | None) -> str:
     safe_user_id = str(user_id or DEFAULT_USER_ID).strip() or DEFAULT_USER_ID
     allowed = {user["id"] for user in DEV_USERS}
@@ -329,31 +562,40 @@ def stock_name(symbol: str) -> str:
     return f"{symbol} 股票"
 
 
-def explicit_symbol_from_text(text: str) -> str | None:
+STOCK_ALIASES = {
+    "贵州茅台": "600519",
+    "宁德时代": "300750",
+    "平安银行": "000001",
+    "中国平安": "601318",
+    "招商银行": "600036",
+    "比亚迪": "002594",
+    "理奇智能": "301599",
+    "上海电力": "600021",
+    "惠康科技": "001237",
+    "维通利": "001393",
+}
+
+
+def explicit_symbol_from_text_fast(text: str) -> str | None:
     content = str(text or "")
     match = SYMBOL_RE.search(content)
     if match:
         return normalize_symbol(match.group(1))
 
     lowered = content.lower()
-    aliases = {
-        "贵州茅台": "600519",
-        "宁德时代": "300750",
-        "平安银行": "000001",
-        "中国平安": "601318",
-        "招商银行": "600036",
-        "比亚迪": "002594",
-        "理奇智能": "301599",
-        "上海电力": "600021",
-        "惠康科技": "001237",
-        "维通利": "001393",
-    }
-    for name, symbol in aliases.items():
+    for name, symbol in STOCK_ALIASES.items():
         if name in content:
             return symbol
     for item in SEED_STOCKS:
         if item["name"] in content or item["symbol"] in lowered:
             return item["symbol"]
+    return None
+
+
+def explicit_symbol_from_text(text: str) -> str | None:
+    fast_symbol = explicit_symbol_from_text_fast(text)
+    if fast_symbol:
+        return fast_symbol
 
     realtime = get_realtime_map()
     if realtime:
@@ -494,6 +736,49 @@ def init_db() -> None:
               user_id text primary key,
               config text not null,
               updated_at text not null
+            );
+
+            create table if not exists stock_intel_items (
+              id text primary key,
+              symbol text not null,
+              name text not null,
+              title text not null,
+              summary text not null,
+              source_type text not null,
+              source_name text not null,
+              source_url text not null,
+              source_domain text not null default '',
+              published_at text,
+              detected_at text not null,
+              credibility text not null,
+              event_type text not null,
+              entities text not null default '[]',
+              raw text not null default '{}',
+              run_id text,
+              unique_key text not null unique
+            );
+
+            create table if not exists stock_intel_runs (
+              id text primary key,
+              mode text not null,
+              started_at text not null,
+              finished_at text,
+              status text not null,
+              symbols text not null default '[]',
+              item_count integer not null default 0,
+              new_count integer not null default 0,
+              error_count integer not null default 0,
+              hermes_task text not null default '{}',
+              errors text not null default '[]'
+            );
+
+            create table if not exists stock_intel_entities (
+              id text primary key,
+              symbol text not null,
+              entity text not null,
+              item_id text not null,
+              detected_at text not null,
+              unique(symbol, entity, item_id)
             );
             """
         )
@@ -1693,6 +1978,327 @@ def build_research_signals(
     return sorted(items, key=lambda item: item.get("score", 0), reverse=True)
 
 
+def intel_unique_key(item: dict[str, Any]) -> str:
+    source_url = str(item.get("source_url") or "").strip()
+    if source_url:
+        return f"{item.get('symbol')}|{source_url}"
+    return "|".join(
+        [
+            str(item.get("symbol") or ""),
+            str(item.get("title") or ""),
+            str(item.get("published_at") or ""),
+        ]
+    )
+
+
+def normalize_intel_item(item: dict[str, Any], run_id: str | None = None) -> dict[str, Any]:
+    entities = item.get("entities") if isinstance(item.get("entities"), list) else []
+    raw = item.get("raw") if isinstance(item.get("raw"), dict) else {}
+    credibility = str(item.get("credibility") or "C").upper()
+    if credibility not in INTEL_CREDIBILITY:
+        credibility = "C"
+    return {
+        "id": uuid4().hex,
+        "symbol": normalize_symbol(str(item.get("symbol") or "")),
+        "name": str(item.get("name") or stock_name(str(item.get("symbol") or "")))[:64],
+        "title": str(item.get("title") or "未命名情报")[:220],
+        "summary": str(item.get("summary") or "")[:1200],
+        "source_type": str(item.get("source_type") or "media")[:32],
+        "source_name": str(item.get("source_name") or "未知来源")[:64],
+        "source_url": str(item.get("source_url") or "")[:600],
+        "source_domain": str(item.get("source_domain") or "")[:120],
+        "published_at": parse_datetime_text(item.get("published_at")) if item.get("published_at") else "",
+        "detected_at": now_text(),
+        "credibility": credibility,
+        "event_type": str(item.get("event_type") or item.get("source_type") or "intel")[:48],
+        "entities": entities[:16],
+        "raw": raw,
+        "run_id": run_id or "",
+    }
+
+
+def save_intel_items(items: list[dict[str, Any]], run_id: str | None = None) -> dict[str, int]:
+    inserted = 0
+    updated = 0
+    with connect() as conn:
+        for raw_item in items:
+            item = normalize_intel_item(raw_item, run_id)
+            if not item["symbol"] or not item["source_url"]:
+                continue
+            unique_key = intel_unique_key(item)
+            existing = conn.execute(
+                "select id from stock_intel_items where unique_key = ?",
+                (unique_key,),
+            ).fetchone()
+            if existing:
+                conn.execute(
+                    """
+                    update stock_intel_items
+                    set summary = ?, detected_at = ?, credibility = ?, entities = ?, raw = ?, run_id = ?
+                    where id = ?
+                    """,
+                    (
+                        item["summary"],
+                        item["detected_at"],
+                        item["credibility"],
+                        compact_json(item["entities"]),
+                        compact_json(item["raw"]),
+                        item["run_id"],
+                        existing["id"],
+                    ),
+                )
+                item_id = existing["id"]
+                updated += 1
+            else:
+                item_id = item["id"]
+                conn.execute(
+                    """
+                    insert into stock_intel_items (
+                      id, symbol, name, title, summary, source_type, source_name, source_url,
+                      source_domain, published_at, detected_at, credibility, event_type,
+                      entities, raw, run_id, unique_key
+                    )
+                    values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        item_id,
+                        item["symbol"],
+                        item["name"],
+                        item["title"],
+                        item["summary"],
+                        item["source_type"],
+                        item["source_name"],
+                        item["source_url"],
+                        item["source_domain"],
+                        item["published_at"],
+                        item["detected_at"],
+                        item["credibility"],
+                        item["event_type"],
+                        compact_json(item["entities"]),
+                        compact_json(item["raw"]),
+                        item["run_id"],
+                        unique_key,
+                    ),
+                )
+                inserted += 1
+            for entity in item["entities"]:
+                conn.execute(
+                    """
+                    insert or ignore into stock_intel_entities (id, symbol, entity, item_id, detected_at)
+                    values (?, ?, ?, ?, ?)
+                    """,
+                    (uuid4().hex, item["symbol"], str(entity)[:80], item_id, item["detected_at"]),
+                )
+        conn.commit()
+    return {"inserted": inserted, "updated": updated}
+
+
+def stock_intel_row(row: sqlite3.Row) -> dict[str, Any]:
+    try:
+        entities = json.loads(row["entities"] or "[]")
+    except json.JSONDecodeError:
+        entities = []
+    return {
+        "id": row["id"],
+        "symbol": row["symbol"],
+        "name": row["name"],
+        "title": row["title"],
+        "summary": row["summary"],
+        "source_type": row["source_type"],
+        "source_name": row["source_name"],
+        "source_url": row["source_url"],
+        "source_domain": row["source_domain"],
+        "published_at": row["published_at"],
+        "detected_at": row["detected_at"],
+        "credibility": row["credibility"],
+        "credibility_label": INTEL_CREDIBILITY.get(row["credibility"], "未分类"),
+        "event_type": row["event_type"],
+        "entities": entities,
+        "run_id": row["run_id"],
+    }
+
+
+def list_intel_items(
+    symbols: list[str] | None = None,
+    credibility: str | None = None,
+    limit: int = 120,
+) -> list[dict[str, Any]]:
+    clauses = []
+    params: list[Any] = []
+    selected = [normalize_symbol(symbol) for symbol in symbols or [] if normalize_symbol(symbol)]
+    if selected:
+        placeholders = ",".join("?" for _ in selected)
+        clauses.append(f"symbol in ({placeholders})")
+        params.extend(selected)
+    if credibility and credibility.upper() in INTEL_CREDIBILITY:
+        clauses.append("credibility = ?")
+        params.append(credibility.upper())
+    where = f"where {' and '.join(clauses)}" if clauses else ""
+    safe_limit = max(1, min(int(limit or 120), 300))
+    with connect() as conn:
+        rows = conn.execute(
+            f"""
+            select * from stock_intel_items
+            {where}
+            order by coalesce(nullif(published_at, ''), detected_at) desc, detected_at desc
+            limit ?
+            """,
+            (*params, safe_limit),
+        ).fetchall()
+    return [stock_intel_row(row) for row in rows]
+
+
+def list_intel_runs(limit: int = 20) -> list[dict[str, Any]]:
+    safe_limit = max(1, min(int(limit or 20), 80))
+    with connect() as conn:
+        rows = conn.execute(
+            "select * from stock_intel_runs order by started_at desc limit ?",
+            (safe_limit,),
+        ).fetchall()
+    items = []
+    for row in rows:
+        try:
+            symbols = json.loads(row["symbols"] or "[]")
+        except json.JSONDecodeError:
+            symbols = []
+        try:
+            errors = json.loads(row["errors"] or "[]")
+        except json.JSONDecodeError:
+            errors = []
+        try:
+            hermes_task = json.loads(row["hermes_task"] or "{}")
+        except json.JSONDecodeError:
+            hermes_task = {}
+        items.append(
+            {
+                "id": row["id"],
+                "mode": row["mode"],
+                "started_at": row["started_at"],
+                "finished_at": row["finished_at"],
+                "status": row["status"],
+                "symbols": symbols,
+                "item_count": row["item_count"],
+                "new_count": row["new_count"],
+                "error_count": row["error_count"],
+                "errors": errors,
+                "hermes_task": hermes_task,
+            }
+        )
+    return items
+
+
+def run_watchlist_intel_collection(mode: str = "manual") -> dict[str, Any]:
+    run_id = uuid4().hex
+    started_at = now_text()
+    watchlist = [
+        {"symbol": item["symbol"], "name": item.get("name") or stock_name(item["symbol"])}
+        for item in list_watchlist()
+        if item.get("symbol")
+    ]
+    with connect() as conn:
+        conn.execute(
+            """
+            insert into stock_intel_runs (id, mode, started_at, status, symbols)
+            values (?, ?, ?, 'running', ?)
+            """,
+            (run_id, mode, started_at, compact_json(watchlist)),
+        )
+        conn.commit()
+
+    status = "done"
+    result: dict[str, Any] = {"items": [], "errors": [], "hermes_task": {}}
+    counts = {"inserted": 0, "updated": 0}
+    try:
+        result = collect_watchlist_intel(watchlist, mode)
+        counts = save_intel_items(result["items"], run_id)
+    except Exception as exc:
+        status = "error"
+        result["errors"] = [{"error": str(exc)}]
+
+    finished_at = now_text()
+    with connect() as conn:
+        conn.execute(
+            """
+            update stock_intel_runs
+            set finished_at = ?, status = ?, item_count = ?, new_count = ?,
+                error_count = ?, hermes_task = ?, errors = ?
+            where id = ?
+            """,
+            (
+                finished_at,
+                status,
+                len(result.get("items") or []),
+                counts["inserted"],
+                len(result.get("errors") or []),
+                compact_json(result.get("hermes_task") or {}),
+                compact_json(result.get("errors") or []),
+                run_id,
+            ),
+        )
+        conn.commit()
+
+    return {
+        "ok": status == "done",
+        "run_id": run_id,
+        "mode": mode,
+        "symbols": watchlist,
+        "item_count": len(result.get("items") or []),
+        "new_count": counts["inserted"],
+        "updated_count": counts["updated"],
+        "error_count": len(result.get("errors") or []),
+        "errors": result.get("errors") or [],
+        "hermes_task": result.get("hermes_task") or {},
+        "items": list_intel_items([item["symbol"] for item in watchlist], limit=120),
+    }
+
+
+def build_research_intents(
+    symbols: list[str],
+    config: dict[str, Any],
+    period: str | None = None,
+    lookback_bars: int | None = None,
+    use_hermes: bool = True,
+) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    safe_period = normalize_history_period(period or config.get("data", {}).get("history_period"))
+    default_lookback = int(config.get("data", {}).get("lookback_bars", 260))
+    safe_lookback = max(40, min(int(lookback_bars or default_lookback), 260))
+    for symbol in symbols:
+        safe_symbol = normalize_symbol(symbol)
+        try:
+            quote = get_quote(safe_symbol)
+            history = get_history(safe_symbol, safe_period)[-safe_lookback:]
+            items.append(build_intent_item(safe_symbol, quote, history, config, use_hermes))
+        except HTTPException:
+            items.append(
+                {
+                    "symbol": safe_symbol,
+                    "name": stock_name(safe_symbol),
+                    "price": None,
+                    "change_percent": None,
+                    "source": "unavailable",
+                    "updated_at": now_text(),
+                    "runtime": "数据不可用",
+                    "agent_available": False,
+                    "phase": "数据不足",
+                    "intent": "无法推演",
+                    "confidence": "低",
+                    "evidence": [{"title": "数据不可用", "detail": "行情源暂时没有返回有效数据。"}],
+                    "psychology": {
+                        "main_force": "缺少有效K线和成交量，不能推演主力意图。",
+                        "retail": "缺少有效行情上下文，散户心理无法判断。",
+                    },
+                    "watch_points": [],
+                    "risk_note": "数据不足时不应做盘面推演。",
+                    "metrics": {},
+                    "recent_bars": [],
+                    "data_points": 0,
+                    "generated_at": now_text(),
+                }
+            )
+    return items
+
+
 def list_alerts(user_id: str = DEFAULT_USER_ID) -> list[dict[str, Any]]:
     safe_user_id = normalize_user_id(user_id)
     with connect() as conn:
@@ -2664,9 +3270,51 @@ def build_ai_response_context(symbol: str) -> dict[str, Any]:
     }
 
 
+def build_light_ai_response_context(symbol: str) -> dict[str, Any]:
+    safe_symbol = normalize_symbol(symbol)
+    return {
+        "symbol": safe_symbol,
+        "name": stock_name(safe_symbol),
+        "source": "local",
+        "updated_at": now_text(),
+    }
+
+
 def action_symbol(value: Any) -> str | None:
     symbol = "".join(ch for ch in str(value or "") if ch.isdigit())[:6]
     return symbol if len(symbol) == 6 else None
+
+
+def safe_action_base(name: str, action: dict[str, Any]) -> dict[str, Any]:
+    meta = AGENT_TOOLS.get(name, {})
+    return {
+        "action": name,
+        "tool_label": meta.get("label", name),
+        "risk": meta.get("risk", "medium"),
+        "requires_confirmation": bool(meta.get("requires_confirmation")) or bool(action.get("requires_confirmation", False)),
+    }
+
+
+def safe_period(value: Any, default: str = "day") -> str:
+    return normalize_history_period(str(value or default))
+
+
+def safe_symbols(value: Any, fallback: str | None = None) -> list[str]:
+    if isinstance(value, list):
+        symbols = [action_symbol(item) for item in value]
+    elif isinstance(value, str):
+        symbols = [action_symbol(item) for item in re.split(r"[,，\s]+", value)]
+    else:
+        symbols = []
+    clean = [symbol for symbol in symbols if symbol]
+    fallback_symbol = action_symbol(fallback)
+    if not clean and fallback_symbol:
+        clean = [fallback_symbol]
+    return clean[:20]
+
+
+def safe_limit(value: Any, default: int = 20, minimum: int = 1, maximum: int = 200) -> int:
+    return as_int(value, default, minimum, maximum)
 
 
 def sanitize_ai_action(action: Any) -> dict[str, Any] | None:
@@ -2677,28 +3325,155 @@ def sanitize_ai_action(action: Any) -> dict[str, Any] | None:
     if name not in ALLOWED_AI_ACTIONS:
         return None
 
+    if name == "show_view":
+        view = str(action.get("view") or "").strip()
+        view_aliases = {
+            "配置": "settings",
+            "配置页": "settings",
+            "设置": "settings",
+            "设置页": "settings",
+            "研究": "research",
+            "研究页": "research",
+            "研究台": "research",
+            "情报": "intel",
+            "情报页": "intel",
+            "资讯": "intel",
+            "新闻": "intel",
+            "行情": "market",
+            "行情页": "market",
+            "市场": "market",
+        }
+        view = view_aliases.get(view, view)
+        if view not in {"market", "research", "intel", "settings"}:
+            return None
+        return {**safe_action_base(name, action), "view": view}
+
     if name == "clear_alerts":
         return {
-            "action": "clear_alerts",
+            **safe_action_base(name, action),
             "scope": "current_user",
-            "requires_confirmation": bool(action.get("requires_confirmation", False)),
         }
 
+    if name == "search_stock":
+        keyword = str(action.get("keyword") or action.get("query") or "").strip()[:40]
+        if not keyword:
+            return None
+        return {**safe_action_base(name, action), "keyword": keyword}
+
+    if name in {"create_research_brief", "create_research_intent"}:
+        symbols = safe_symbols(action.get("symbols"), action.get("symbol"))
+        if name == "create_research_brief":
+            mode = str(action.get("mode") or "daily").strip()
+            if mode not in {"daily", "weekly"}:
+                mode = "daily"
+            return {**safe_action_base(name, action), "mode": mode, "symbols": symbols}
+        lookback_bars = as_int(action.get("lookback_bars"), 260, 80, 1200)
+        return {
+            **safe_action_base(name, action),
+            "symbols": symbols,
+            "period": safe_period(action.get("period")),
+            "lookback_bars": lookback_bars,
+            "use_hermes": bool(action.get("use_hermes", True)),
+        }
+
+    if name in {"get_research_overview", "get_research_signals"}:
+        safe_action = {
+            **safe_action_base(name, action),
+            "symbols": safe_symbols(action.get("symbols"), action.get("symbol")),
+        }
+        if name == "get_research_signals":
+            safe_action["period"] = safe_period(action.get("period"), "day")
+        return safe_action
+
+    if name == "get_hermes_tasks":
+        return safe_action_base(name, action)
+
+    if name == "get_watchlist_intel":
+        credibility = str(action.get("credibility") or "").strip().upper()
+        safe_action = {
+            **safe_action_base(name, action),
+            "symbols": safe_symbols(action.get("symbols"), action.get("symbol")),
+            "limit": safe_limit(action.get("limit"), 120, 1, 200),
+        }
+        if credibility in INTEL_CREDIBILITY:
+            safe_action["credibility"] = credibility
+        return safe_action
+
+    if name == "collect_watchlist_intel":
+        mode = str(action.get("mode") or "manual").strip().lower()
+        if mode not in {"manual", "noon", "evening"}:
+            mode = "manual"
+        return {**safe_action_base(name, action), "mode": mode}
+
+    if name in {"get_wechat_status", "get_notifications"}:
+        safe_action = safe_action_base(name, action)
+        if name == "get_notifications":
+            safe_action["limit"] = safe_limit(action.get("limit"), 20, 1, 100)
+        return safe_action
+
+    if name in {"create_wechat_bind_code", "test_wechat_push", "unbind_wechat"}:
+        safe_action = safe_action_base(name, action)
+        if name == "test_wechat_push":
+            safe_action["content"] = str(action.get("content") or "进宝股票工作台测试推送")[:240]
+        return safe_action
+
     symbol = action_symbol(action.get("symbol"))
-    if not symbol:
+    if not symbol and name in {
+        "show_stock",
+        "get_quote",
+        "get_history",
+        "add_watchlist",
+        "remove_watchlist",
+        "create_alert",
+        "run_backtest",
+        "run_dow_trend",
+        "paper_order",
+    }:
         return None
 
     if name == "show_stock":
         panels = action.get("panels")
         safe_panels = [str(item) for item in panels if str(item) in {"quote", "chart", "alerts"}] if isinstance(panels, list) else []
         return {
-            "action": "show_stock",
+            **safe_action_base(name, action),
             "symbol": symbol,
             "panels": safe_panels or ["quote", "chart", "alerts"],
         }
 
-    if name == "add_watchlist":
-        return {"action": "add_watchlist", "symbol": symbol}
+    if name in {"get_quote", "add_watchlist", "remove_watchlist"}:
+        return {**safe_action_base(name, action), "symbol": symbol}
+
+    if name == "get_history":
+        return {**safe_action_base(name, action), "symbol": symbol, "period": safe_period(action.get("period"), "day")}
+
+    if name == "run_backtest":
+        strategy = action.get("strategy") if isinstance(action.get("strategy"), dict) else {}
+        strategy_type = str(strategy.get("type") or action.get("strategy_type") or "ma_cross")
+        if strategy_type not in {"ma_cross", "rsi_reversion", "macd_trend", "boll_breakout"}:
+            strategy_type = "ma_cross"
+        return {
+            **safe_action_base(name, action),
+            "symbol": symbol,
+            "period": safe_period(action.get("period"), "day"),
+            "strategy": {"type": strategy_type},
+        }
+
+    if name == "run_dow_trend":
+        return {
+            **safe_action_base(name, action),
+            "symbol": symbol,
+            "period": safe_period(action.get("period"), "day"),
+            "lookback_bars": safe_limit(action.get("lookback_bars"), 120, 60, 260),
+            "projection_bars": safe_limit(action.get("projection_bars"), 18, 6, 36),
+            "pivot_window": safe_limit(action.get("pivot_window"), 4, 2, 8),
+        }
+
+    if name == "paper_order":
+        side = str(action.get("side") or "").strip()
+        if side not in {"buy", "sell"}:
+            return None
+        quantity = as_int(action.get("quantity"), 0, 1, 1000000)
+        return {**safe_action_base(name, action), "symbol": symbol, "side": side, "quantity": quantity}
 
     metric = str(action.get("metric") or "").strip()
     condition = str(action.get("condition") or "").strip()
@@ -2714,7 +3489,7 @@ def sanitize_ai_action(action: Any) -> dict[str, Any] | None:
             cooldown_minutes = 30
         cooldown_minutes = min(max(cooldown_minutes, 1), 1440)
         safe_action = {
-            "action": "create_alert",
+            **safe_action_base(name, action),
             "symbol": symbol,
             "metric": metric,
             "condition": condition,
@@ -2722,7 +3497,6 @@ def sanitize_ai_action(action: Any) -> dict[str, Any] | None:
             "unit": str(action.get("unit") or ""),
             "channels": channels,
             "cooldown_minutes": cooldown_minutes,
-            "requires_confirmation": bool(action.get("requires_confirmation", False)),
         }
         if action.get("label"):
             safe_action["label"] = str(action["label"])[:80]
@@ -2751,6 +3525,108 @@ def sanitize_ai_actions(actions: Any) -> list[dict[str, Any]]:
     return safe_actions
 
 
+def infer_agent_actions(question: str, fallback_symbol: str) -> list[dict[str, Any]]:
+    text = str(question or "").strip()
+    if not text:
+        return []
+
+    symbol = explicit_symbol_from_text_fast(text) or action_symbol(fallback_symbol)
+    lowered = text.lower()
+    actions: list[dict[str, Any]] = []
+
+    def add(action: dict[str, Any]) -> None:
+        safe_action = sanitize_ai_action(action)
+        if not safe_action:
+            return
+        if compact_json(safe_action) not in {compact_json(item) for item in actions}:
+            actions.append(safe_action)
+
+    if any(word in text for word in ("配置页", "设置页", "配置", "设置")):
+        add({"action": "show_view", "view": "settings"})
+    if any(word in text for word in ("研究页", "研究台", "研究面板")):
+        add({"action": "show_view", "view": "research"})
+    if any(word in text for word in ("情报页", "情报", "资讯", "新闻")):
+        add({"action": "show_view", "view": "intel"})
+    if any(word in text for word in ("行情页", "市场页", "市场")):
+        add({"action": "show_view", "view": "market"})
+
+    if any(word in text for word in ("打开", "切到", "展示", "查看")) and symbol:
+        if any(word in text for word in ("股票", "行情", "走势", "k线", "K线", "分时")):
+            add({"action": "show_stock", "symbol": symbol})
+
+    if any(word in text for word in ("搜索", "查找")):
+        keyword = SYMBOL_RE.sub("", text).strip(" ，,。")
+        if keyword:
+            add({"action": "search_stock", "keyword": keyword[:40]})
+
+    if any(word in text for word in ("实时报价", "实时行情", "最新价", "现价", "读取行情")) and symbol:
+        add({"action": "get_quote", "symbol": symbol})
+    if any(word in text for word in ("k线", "K线", "历史行情", "读取历史")) and symbol:
+        add({"action": "get_history", "symbol": symbol, "period": "day"})
+
+    if any(word in text for word in ("生成简报", "研究简报", "复盘")):
+        add({"action": "create_research_brief", "symbols": [symbol] if symbol else []})
+    if any(word in text for word in ("研究意图", "研究任务")):
+        add({"action": "create_research_intent", "symbols": [symbol] if symbol else [], "use_hermes": True})
+    if any(word in text for word in ("研究概览", "研究台概览")):
+        add({"action": "get_research_overview", "symbols": [symbol] if symbol else []})
+    if any(word in text for word in ("研究信号", "信号列表", "技术信号")):
+        add({"action": "get_research_signals", "symbols": [symbol] if symbol else []})
+    if any(word in text for word in ("道琼斯法则", "道氏理论", "道氏法则", "道氏趋势")) and symbol:
+        add({"action": "show_view", "view": "research"})
+        add({"action": "run_dow_trend", "symbol": symbol})
+    elif any(word in text for word in ("回测", "验证策略")) and symbol:
+        strategy_type = "ma_cross"
+        if "macd" in lowered:
+            strategy_type = "macd_trend"
+        elif "rsi" in lowered:
+            strategy_type = "rsi_reversion"
+        elif any(word in text for word in ("布林", "boll", "BOLL")):
+            strategy_type = "boll_breakout"
+        add({"action": "run_backtest", "symbol": symbol, "strategy": {"type": strategy_type}})
+
+    if any(word in text for word in ("hermes任务", "hermes 任务", "智能体任务", "任务列表")):
+        add({"action": "get_hermes_tasks"})
+    if any(word in text for word in ("自选情报", "情报扫描", "读取情报")):
+        add({"action": "show_view", "view": "intel"})
+        add({"action": "get_watchlist_intel", "symbols": [symbol] if symbol else [], "limit": 120})
+    if any(word in text for word in ("采集情报", "扫描情报", "手动采集")):
+        add({"action": "show_view", "view": "intel"})
+        add({"action": "collect_watchlist_intel", "mode": "manual"})
+
+    if any(word in text for word in ("加入自选", "加自选")) and symbol:
+        add({"action": "add_watchlist", "symbol": symbol})
+    if any(word in text for word in ("移出自选", "删除自选", "取消自选")) and symbol:
+        add({"action": "remove_watchlist", "symbol": symbol, "requires_confirmation": True})
+
+    if any(word in text for word in ("微信绑定码", "绑定码")):
+        add({"action": "create_wechat_bind_code"})
+    if any(word in text for word in ("微信状态", "绑定状态")):
+        add({"action": "get_wechat_status"})
+    if any(word in text for word in ("测试微信推送", "微信测试推送", "测试推送")):
+        add({"action": "test_wechat_push"})
+    if any(word in text for word in ("通知记录", "消息记录", "最近通知")):
+        add({"action": "get_notifications", "limit": 20})
+
+    return actions[:8]
+
+
+def build_inferred_action_reply(actions: list[dict[str, Any]]) -> str:
+    labels = [str(action.get("tool_label") or action.get("action")) for action in actions]
+    action_text = "、".join(labels) if labels else "网页工具"
+    return (
+        "**结论**\n"
+        f"已识别为网页工具指令，将执行：{action_text}。\n\n"
+        "**依据**\n"
+        "- 这类请求属于页面切换、数据读取或工具运行，不需要等待外部模型生成长文本。\n"
+        "- 高风险动作会保留为建议，不会自动执行。\n\n"
+        "**风险**\n"
+        "- 工具结果取决于本地后端接口和当前行情数据源状态。\n\n"
+        "**下一步**\n"
+        "我会把动作交给 Hermes Agent 工具轨迹执行，并在面板里显示结果。"
+    )
+
+
 def build_recent_chat_context(messages: list[dict[str, Any]], current_question: str) -> str:
     lines: list[str] = []
     current_text = str(current_question or "").strip()
@@ -2764,6 +3640,7 @@ def build_recent_chat_context(messages: list[dict[str, Any]], current_question: 
 
 
 def build_ai_command_payload(symbol: str, question: str, recent_messages: list[dict[str, Any]]) -> dict[str, Any]:
+    tools_text = json.dumps(agent_tool_specs(), ensure_ascii=False, indent=2)
     return {
         "model": AI_MODEL,
         "messages": [
@@ -2771,35 +3648,34 @@ def build_ai_command_payload(symbol: str, question: str, recent_messages: list[d
                 "role": "system",
                 "content": (
                     "你是进宝股票工作台里的股票辅助分析助手，必须使用中文。"
-                    "你负责理解用户意图，并决定是否输出可执行动作。"
+                    "你现在以 Hermes Agent 工具编排方式工作，负责理解用户意图，并决定是否输出网页工具动作。"
                     "程序不会再用关键词判断用户指令，所以只有你返回 actions 时前端才会执行动作。"
-                    "普通提问、行情分析、走势讨论、风险解释、澄清问题时，actions 必须是空数组。"
-                    "只有用户明确要求操作界面或创建规则时才输出 actions。"
+                    "普通解释、行情分析、走势讨论、风险说明时可以只回答，actions 返回空数组。"
+                    "当用户明确要求打开页面、读取数据、生成简报、运行回测、创建规则、微信操作等网页能力时，返回匹配工具 action。"
                     "不要承诺收益，不给确定性买卖结论。"
                     "你必须只输出 JSON 对象，不要输出 JSON 以外的文字。"
                     "answer 字段必须使用 Markdown，优先按 **结论**、**依据**、**风险**、**下一步** 四段组织。"
                     "缺少资金流、财报、业务数据时要明确说明缺口，不能编造。"
+                    "高风险工具必须设置 requires_confirmation:true。"
                 ),
             },
             {
                 "role": "user",
                 "content": (
-                    "可用动作 schema：\n"
-                    "1. show_stock：用户明确要求打开、切换、展示某只股票行情时使用。字段："
-                    '{"action":"show_stock","symbol":"600021","panels":["quote","chart","alerts"]}\n'
-                    "2. add_watchlist：用户明确要求加入自选/自选股时使用。字段："
-                    '{"action":"add_watchlist","symbol":"600021"}\n'
-                    "3. create_alert：用户明确要求盯盘、提醒、通知、预警，并给出可执行条件时使用。字段："
-                    '{"action":"create_alert","symbol":"600021","metric":"price|change_percent|volume_ratio|ma20_break|small_order_burst_proxy","condition":"above|below","threshold":10.5,"unit":"price|percent|ratio|score","channels":["browser"],"cooldown_minutes":30}\n'
-                    "4. clear_alerts：用户明确要求清空/删除/取消全部盯盘规则时使用。字段："
-                    '{"action":"clear_alerts","scope":"current_user"}\n\n'
+                    f"可用网页工具注册表：\n{tools_text}\n\n"
                     "输出格式必须是：\n"
-                    '{"answer":"**结论**\\n...\\n\\n**依据**\\n- ...\\n\\n**风险**\\n- ...\\n\\n**下一步**\\n...","actions":[]}\n\n'
+                    '{"answer":"**结论**\\n...\\n\\n**依据**\\n- ...\\n\\n**风险**\\n- ...\\n\\n**下一步**\\n...","actions":[{"action":"show_stock","symbol":"600021"}]}\n\n'
                     "判断规则：\n"
-                    "- 用户说“分析/怎么看/走势如何/帮我看看”时，回答分析，actions 返回 []。\n"
-                    "- 用户说“打开/切到/展示行情”时，才返回 show_stock。\n"
+                    "- 用户说“打开/切到/展示行情”时返回 show_stock，并可加 show_view:market。\n"
+                    "- 用户说“配置页/设置页”时返回 show_view，view 必须为 settings；“研究页/研究台”对应 research；“行情页/市场”对应 market。\n"
+                    "- 用户说“生成简报/复盘”时返回 create_research_brief。\n"
+                    "- 用户说“回测/验证策略”时返回 run_backtest。\n"
+                    "- 用户说“道琼斯法则/道氏理论/道氏法则/道氏趋势”时，返回 show_view:research 和 run_dow_trend，不要派发 run_backtest。\n"
+                    "- 用户说“研究概览/研究信号/Hermes 任务/自选情报/采集情报/通知记录/微信状态”时，返回对应工具。\n"
+                    "- 用户说“研究意图/研究任务”时返回 create_research_intent。\n"
+                    "- 用户说“微信绑定码/测试推送”时返回对应微信工具。\n"
+                    "- 删除、清空、解绑、下单等高风险操作必须 requires_confirmation:true。\n"
                     "- 用户要求动作但缺少必要条件时，不要猜，actions 返回 []，在 answer 中追问。\n"
-                    "- 如果动作存在风险或需要用户确认，可在 action 中加 requires_confirmation:true，此时前端只展示建议不执行。\n"
                     "- symbol 必须是 6 位股票代码；如果当前行情上下文已经给出股票代码，可以使用该代码。\n"
                     "- channels 只能从 browser、email、wechat、sms 中选择；默认 browser。"
                 ),
@@ -2821,13 +3697,24 @@ def fallback_ai_command(symbol: str, question: str) -> dict[str, Any]:
         "type": "stock_lobster.command",
         "version": "2.0",
         "reply": build_ai_answer(symbol, question),
-        "actions": [],
+        "actions": infer_agent_actions(question, symbol),
         "warnings": [],
         "context": build_ai_response_context(symbol),
     }
 
 
 def call_ai_command_model(symbol: str, question: str, recent_messages: list[dict[str, Any]]) -> dict[str, Any]:
+    inferred_actions = infer_agent_actions(question, symbol)
+    if inferred_actions:
+        return {
+            "type": "stock_lobster.command",
+            "version": "2.0",
+            "reply": build_inferred_action_reply(inferred_actions),
+            "actions": inferred_actions,
+            "warnings": [],
+            "context": build_light_ai_response_context(symbol),
+        }
+
     api_key = os.getenv("STOCK_LOBSTER_AI_API_KEY")
     if not api_key:
         return fallback_ai_command(symbol, question)
@@ -2866,6 +3753,8 @@ def call_ai_command_model(symbol: str, question: str, recent_messages: list[dict
     reply = normalize_ai_text(parsed.get("answer")) or build_ai_answer(symbol, question)
     raw_actions = parsed.get("actions")
     actions = sanitize_ai_actions(raw_actions)
+    if not actions:
+        actions = infer_agent_actions(question, symbol)
     warnings = []
     if isinstance(raw_actions, list) and len(actions) < len(raw_actions):
         warnings.append(
@@ -2939,10 +3828,31 @@ class ResearchBacktestIn(BaseModel):
     strategy: dict[str, Any] = Field(default_factory=dict)
 
 
+class ResearchDowTrendIn(BaseModel):
+    user_id: str = Field(default=DEFAULT_USER_ID)
+    symbol: str
+    period: str = Field(default="day")
+    lookback_bars: int = Field(default=120, ge=60, le=260)
+    projection_bars: int = Field(default=18, ge=6, le=36)
+    pivot_window: int = Field(default=4, ge=2, le=8)
+
+
 class ResearchBriefIn(BaseModel):
     user_id: str = Field(default=DEFAULT_USER_ID)
     symbols: list[str] = Field(default_factory=list)
     mode: str = Field(default="daily")
+
+
+class ResearchIntentIn(BaseModel):
+    user_id: str = Field(default=DEFAULT_USER_ID)
+    symbols: list[str] = Field(default_factory=list)
+    period: str = Field(default="day")
+    lookback_bars: int = Field(default=80, ge=40, le=260)
+    use_hermes: bool = Field(default=True)
+
+
+class IntelCollectIn(BaseModel):
+    mode: str = Field(default="manual")
 
 
 class LegacyImportIn(BaseModel):
@@ -3040,14 +3950,33 @@ async def alert_loop() -> None:
             await manager.broadcast(payload)
 
 
+async def intel_schedule_loop() -> None:
+    last_run_key = ""
+    schedule = {"12:10": "noon", "20:30": "evening"}
+    while True:
+        await asyncio.sleep(60)
+        current = datetime.now(CHINA_TZ) if ZoneInfo else datetime.now()
+        time_key = current.strftime("%H:%M")
+        if time_key not in schedule:
+            continue
+        run_key = f"{current.strftime('%Y-%m-%d')} {time_key}"
+        if run_key == last_run_key:
+            continue
+        last_run_key = run_key
+        mode = schedule[time_key]
+        await asyncio.to_thread(run_watchlist_intel_collection, mode)
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init_db()
-    task = asyncio.create_task(alert_loop())
+    alert_task = asyncio.create_task(alert_loop())
+    intel_task = asyncio.create_task(intel_schedule_loop())
     try:
         yield
     finally:
-        task.cancel()
+        alert_task.cancel()
+        intel_task.cancel()
 
 
 app = FastAPI(title="进宝股票工作台 API", lifespan=lifespan)
@@ -3072,6 +4001,18 @@ def overview(user_id: str = DEFAULT_USER_ID) -> dict[str, Any]:
         "user": next((user for user in DEV_USERS if user["id"] == safe_user_id), DEV_USERS[0]),
         "users": DEV_USERS,
         "wechat": wechat_status(safe_user_id),
+    }
+
+
+@app.get("/api/agent/tools")
+def api_agent_tools() -> dict[str, Any]:
+    return {
+        "items": agent_tool_specs(),
+        "policy": {
+            "auto_execute": ["low", "medium"],
+            "require_confirmation": ["high"],
+            "note": "高风险工具必须由前端展示为建议，不自动执行。",
+        },
     }
 
 
@@ -3104,6 +4045,39 @@ def api_save_research_config(payload: ResearchConfigIn) -> dict[str, Any]:
 def api_research_integrations(user_id: str = DEFAULT_USER_ID) -> dict[str, Any]:
     config = get_research_config(user_id)
     return {"items": research_capabilities(config)["items"], "qlib": research_capabilities(config)["qlib"]}
+
+
+@app.get("/api/research/tools/snapshot")
+def api_research_tools_snapshot(
+    user_id: str = DEFAULT_USER_ID,
+    symbol: str = "600519",
+) -> dict[str, Any]:
+    safe_user_id = normalize_user_id(user_id)
+    safe_symbol = normalize_symbol(symbol)
+    config = get_research_config(safe_user_id)
+    capabilities = research_capabilities(config)
+    hermes = capabilities.get("hermes", {})
+    agent = hermes.get("agent", {}) if isinstance(hermes.get("agent"), dict) else {}
+    api_key_env = str(agent.get("api_key_env") or "STOCK_LOBSTER_AI_API_KEY")
+    use_cli_runtime = bool(agent.get("use_cli_runtime"))
+    api_key_present = bool(os.getenv(api_key_env))
+    return {
+        "user_id": safe_user_id,
+        "symbol": safe_symbol,
+        "qlib": qlib_snapshot(safe_symbol, config),
+        "openbb": openbb_status(),
+        "capabilities": capabilities,
+        "hermes": {
+            **hermes,
+            "api_key_env": api_key_env,
+            "api_key_present": api_key_present,
+            "use_cli_runtime": use_cli_runtime,
+            "runtime": "hermes-cli" if use_cli_runtime and hermes.get("available") else "local-llm",
+            "fallback": not api_key_present,
+            "message": "Hermes CLI 已接入" if hermes.get("available") else "Hermes CLI 未检测，使用本地量价推演",
+        },
+        "updated_at": now_text(),
+    }
 
 
 @app.get("/api/research/signals")
@@ -3153,6 +4127,23 @@ def api_research_backtest(payload: ResearchBacktestIn) -> dict[str, Any]:
     return run_backtest(symbol, history, payload.strategy, config)
 
 
+@app.post("/api/research/dow-trend")
+def api_research_dow_trend(payload: ResearchDowTrendIn) -> dict[str, Any]:
+    config = get_research_config(payload.user_id)
+    symbol = normalize_symbol(payload.symbol)
+    period = normalize_history_period(payload.period)
+    history = get_history(symbol, period)
+    return analyze_dow_trend(
+        symbol,
+        history,
+        config,
+        period=period,
+        lookback_bars=payload.lookback_bars,
+        projection_bars=payload.projection_bars,
+        pivot_window=payload.pivot_window,
+    )
+
+
 @app.post("/api/research/brief")
 def api_research_brief(payload: ResearchBriefIn) -> dict[str, Any]:
     config = get_research_config(payload.user_id)
@@ -3165,10 +4156,68 @@ def api_research_brief(payload: ResearchBriefIn) -> dict[str, Any]:
     return {"brief": brief, "signals": signals, "symbols": selected}
 
 
+@app.post("/api/research/intent")
+def api_research_intent(payload: ResearchIntentIn) -> dict[str, Any]:
+    config = get_research_config(payload.user_id)
+    selected = parse_symbol_list(payload.symbols)
+    if not selected:
+        selected = research_symbols(config, include_watchlist=True)
+    safe_period = normalize_history_period(payload.period)
+    return {
+        "items": build_research_intents(
+            selected,
+            config,
+            safe_period,
+            payload.lookback_bars,
+            payload.use_hermes,
+        ),
+        "symbols": selected,
+        "period": safe_period,
+        "enabled": bool(config.get("hermes", {}).get("enabled")),
+        "updated_at": now_text(),
+    }
+
+
 @app.get("/api/research/hermes/tasks")
 def api_research_hermes_tasks(user_id: str = DEFAULT_USER_ID) -> dict[str, Any]:
     config = get_research_config(user_id)
     return {"items": build_hermes_tasks(config), "enabled": bool(config.get("hermes", {}).get("enabled"))}
+
+
+@app.get("/api/intel/watchlist")
+def api_watchlist_intel(
+    symbols: Optional[str] = None,
+    credibility: Optional[str] = None,
+    limit: int = 120,
+) -> dict[str, Any]:
+    selected = parse_symbol_list(symbols) if symbols else [item["symbol"] for item in list_watchlist()]
+    items = list_intel_items(selected, credibility, limit)
+    grouped = {key: [] for key in INTEL_CREDIBILITY}
+    for item in items:
+        grouped.setdefault(item["credibility"], []).append(item)
+    return {
+        "items": items,
+        "groups": grouped,
+        "credibility": INTEL_CREDIBILITY,
+        "symbols": selected,
+        "runs": list_intel_runs(6),
+        "schedule": [
+            {"mode": "noon", "time": "12:10", "label": "午间自选股情报扫描"},
+            {"mode": "evening", "time": "20:30", "label": "晚间自选股情报扫描"},
+        ],
+        "updated_at": now_text(),
+    }
+
+
+@app.post("/api/intel/collect")
+def api_collect_watchlist_intel(payload: IntelCollectIn) -> dict[str, Any]:
+    safe_mode = str(payload.mode or "manual")[:32]
+    return run_watchlist_intel_collection(safe_mode)
+
+
+@app.get("/api/intel/runs")
+def api_intel_runs(limit: int = 20) -> dict[str, Any]:
+    return {"items": list_intel_runs(limit), "updated_at": now_text()}
 
 
 @app.get("/api/stocks/search")
@@ -3433,9 +4482,21 @@ def paper_order(payload: OrderIn) -> dict[str, Any]:
 @app.post("/api/ai/diagnose")
 def diagnose(payload: DiagnoseIn) -> dict[str, Any]:
     fallback_symbol = normalize_symbol(payload.symbol)
-    explicit_symbol = explicit_symbol_from_text(payload.question)
+    explicit_symbol = explicit_symbol_from_text_fast(payload.question)
     if explicit_symbol:
         fallback_symbol = explicit_symbol
+
+    inferred_actions = infer_agent_actions(payload.question, fallback_symbol)
+    if inferred_actions:
+        command = {
+            "type": "stock_lobster.command",
+            "version": "2.0",
+            "reply": build_inferred_action_reply(inferred_actions),
+            "actions": inferred_actions,
+            "warnings": [],
+            "context": build_light_ai_response_context(fallback_symbol),
+        }
+        return {"answer": command["reply"], "command": command}
 
     recent_messages = list_chat_messages(payload.user_id, payload.project_id, 20)
     should_use_history = (
