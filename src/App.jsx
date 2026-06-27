@@ -1010,7 +1010,7 @@ function Workspace() {
           />
         )}
 
-        {mainView === 'intel' && <IntelDashboard />}
+        {mainView === 'intel' && <IntelDashboard currentName={quote.name} currentSymbol={currentSymbol} />}
 
         {mainView === 'settings' && <ResearchConfigPage userId={currentUserId} />}
       </section>

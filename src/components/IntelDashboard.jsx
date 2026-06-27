@@ -140,11 +140,12 @@ function IntelGroup({ data, items, latestRun, level }) {
   )
 }
 
-export default function IntelDashboard() {
+export default function IntelDashboard({ currentName, currentSymbol }) {
   const [activeLevel, setActiveLevel] = useState('A')
   const intelQuery = useQuery({
-    queryKey: ['watchlist-intel'],
-    queryFn: () => getWatchlistIntel({ limit: 300 }),
+    queryKey: ['watchlist-intel', currentSymbol],
+    queryFn: () => getWatchlistIntel({ limit: 300, symbols: currentSymbol }),
+    enabled: Boolean(currentSymbol),
     refetchInterval: 180000,
   })
   const collectMutation = useMutation({
@@ -182,11 +183,11 @@ export default function IntelDashboard() {
         <div>
           <p className="section-kicker">Watchlist Intel</p>
           <h1>
-            自选股情报
-            <span>{data?.symbols?.length || 0} 只</span>
+            {currentName || '当前个股'}情报
+            <span>{currentSymbol || data?.symbols?.[0] || '--'}</span>
           </h1>
           <p>
-            每天 12:10 和 20:30 自动抓取，只覆盖当前自选股；所有信息按 A/B/C/D 可信度分层。
+            只展示当前选中个股的信息；每天 12:10 和 20:30 自动抓取，自选股情报按 A/B/C/D 可信度分层。
           </p>
         </div>
         <div className="intel-actions">
