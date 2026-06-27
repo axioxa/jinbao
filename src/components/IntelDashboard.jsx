@@ -173,6 +173,19 @@ export default function IntelDashboard() {
         </div>
       </section>
 
+      {latestRun?.errors?.length > 0 && (
+        <div className="intel-source-alert">
+          <strong>采集源提示</strong>
+          <span>
+            {latestRun.errors.length} 个源本次未完全返回：
+            {latestRun.errors
+              .slice(0, 2)
+              .map((error) => `${error.collector || 'source'} ${error.symbol || ''} ${error.error || ''}`)
+              .join('；')}
+          </span>
+        </div>
+      )}
+
       <nav aria-label="情报可信度等级" className="intel-level-tabs">
         {ORDER.map((level) => {
           const count = groups[level]?.length || 0

@@ -1398,6 +1398,29 @@ body::-webkit-scrollbar-thumb:hover,
   opacity: 0.58;
 }
 
+.intel-source-alert {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  border-left: 2px solid rgba(245, 158, 11, 0.62);
+  color: #fde68a;
+  background: rgba(245, 158, 11, 0.1);
+  padding: 11px 13px;
+  line-height: 1.6;
+}
+
+.intel-source-alert strong {
+  flex: 0 0 auto;
+  color: #fef3c7;
+  font-size: 13px;
+}
+
+.intel-source-alert span {
+  color: #cbd5e1;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
 .intel-level-tabs {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -1625,7 +1648,8 @@ body::-webkit-scrollbar-thumb:hover,
   }
 
   .intel-toolbar,
-  .intel-group-head {
+  .intel-group-head,
+  .intel-source-alert {
     flex-direction: column;
   }
 
